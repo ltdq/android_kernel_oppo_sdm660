@@ -67,35 +67,11 @@ static int synaptics_power_control(void *chip_data, bool enable);
 /*******Part2:Call Back Function implement*******/
 static int synaptics_get_touch_points(void *chip_data, struct point_info *points, int max_num)
 {
-    int ret, i, obj_attention;
-    unsigned char fingers_to_process = max_num;
-    struct chip_data_s3320 *chip_info = (struct chip_data_s3320 *)chip_data;
-    char buf[8*max_num];
+	struct chip_data_s3320 *chip = chip_data;
 
-    memset(buf, 0, sizeof(buf));
-    obj_attention = touch_i2c_read_word(chip_info->client, chip_info->reg_info.F12_2D_DATA15);
-    for (i = 9;  ; i--) {
-        if ((obj_attention & 0x03FF) >> i  || i == 0)
-            break;
-        else
-            fingers_to_process--;
-    }
-
-    ret = touch_i2c_read_block(chip_info->client, chip_info->reg_info.F12_2D_DATA_BASE, 8*fingers_to_process, buf);
-    if (ret < 0) {
-        TPD_INFO("touch i2c read block failed\n");
-        return -1;
-    }
-    for (i = 0; i < fingers_to_process; i++) {
-        points[i].x = ((buf[i*8 + 2] & 0x0f) << 8) | (buf[i*8 + 1] & 0xff);
-        points[i].y = ((buf[i*8 + 4] & 0x0f) << 8) | (buf[i*8 + 3] & 0xff);
-        points[i].z = buf[i*8 + 5];
-        points[i].touch_major = max(buf[i*8 + 6], buf[i*8 + 7]);
-        points[i].width_major = ((buf[i*8 + 6] & 0x0f) + (buf[i*8 + 7] & 0x0f)) / 2;
-        points[i].status = buf[i*8];
-    }
-
-    return obj_attention;
+	return synaptics_read_f12(chip->client, chip->reg_info.F12_2D_DATA15,
+				  chip->reg_info.F12_2D_DATA_BASE, points,
+				  max_num);
 }
 
 static int synaptics_ftm_process(void *chip_data)
@@ -791,8 +767,8 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
 {
     uint8_t x, y;
     uint8_t i;
-    uint8_t buffer_rx[syna_testdata->RX_NUM];
-    uint8_t buffer_tx[syna_testdata->TX_NUM];
+    uint8_t *buffer_rx = NULL;
+    uint8_t *buffer_tx = NULL;
     uint8_t tmp_arg1 = 0, tmp_arg2 = 0;
     uint8_t buffer[9];
     uint16_t baseline_data = 0;
@@ -814,6 +790,12 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
     raw_data = kzalloc(syna_testdata->TX_NUM * syna_testdata->RX_NUM * 2 * (sizeof(uint8_t)), GFP_KERNEL);
     if (!raw_data) {
             TPD_INFO("raw_data kzalloc error\n");
+            goto END;
+    }
+    buffer_rx = kzalloc(syna_testdata->RX_NUM, GFP_KERNEL);
+    buffer_tx = kzalloc(syna_testdata->TX_NUM, GFP_KERNEL);
+    if (!buffer_rx || !buffer_tx) {
+            TPD_INFO("buffer_rx/buffer_tx kzalloc error\n");
             goto END;
     }
 
@@ -840,7 +822,7 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
         error_count++;
         seq_printf(s, "eint_status is low, TP EINT direct stort\n");
         sprintf(data_buf, "eint_status is low, TP EINT direct stort, \n");
-        sys_write(syna_testdata->fd, data_buf, strlen(data_buf));
+        ksys_write(syna_testdata->fd, data_buf, strlen(data_buf));
         eint_count = 0;
         goto END;
     }
@@ -888,7 +870,7 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
 
             if (syna_testdata->fd >= 0) {
                 sprintf(data_buf, "%d, ", baseline_data);
-                sys_write(syna_testdata->fd, data_buf, strlen(data_buf));
+                ksys_write(syna_testdata->fd, data_buf, strlen(data_buf));
             }
 
             if ((y < (syna_testdata->RX_NUM - 1)) && (x < (syna_testdata->TX_NUM - 2))) {
@@ -912,12 +894,12 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
             count++;
         }
         if (syna_testdata->fd >= 0) {
-                sys_write(syna_testdata->fd, "\n", 1);
+                ksys_write(syna_testdata->fd, "\n", 1);
         }
         TPD_DEBUG_NTAG("\n");
     }
     if (syna_testdata->fd >= 0) {
-            sys_write(syna_testdata->fd, "\n", 1);
+            ksys_write(syna_testdata->fd, "\n", 1);
     }
 
     //step 2: Open CBC and test RT3
@@ -972,7 +954,7 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
 
                 if (syna_testdata->fd >= 0) {
                     sprintf(data_buf, "%d, ", baseline_data);
-                    sys_write(syna_testdata->fd, data_buf, strlen(data_buf));
+                    ksys_write(syna_testdata->fd, data_buf, strlen(data_buf));
                 }
                 TPD_DEBUG("baseline_data is %d\n", baseline_data);
                 if ((y < (syna_testdata->RX_NUM - 1)) && (x < (syna_testdata->TX_NUM - 2))) {
@@ -996,12 +978,12 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
                 count++;
             }
             if (syna_testdata->fd >= 0) {
-                sys_write(syna_testdata->fd, "\n", 1);
+                ksys_write(syna_testdata->fd, "\n", 1);
             }
             TPD_DEBUG_NTAG("\n");
         }
         if (syna_testdata->fd >= 0) {
-            sys_write(syna_testdata->fd, "\n", 1);
+            ksys_write(syna_testdata->fd, "\n", 1);
         }
         enable_cbc++;
     }while(enable_cbc < 2);
@@ -1039,7 +1021,7 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
             TPD_INFO("step 3: check tx-to-tx and tx-to-vdd error, x = %d, data = %d\n", x, buffer[x]);
             seq_printf(s, data_buf);
             if (syna_testdata->fd >= 0) {
-                sys_write(syna_testdata->fd, data_buf, strlen(data_buf));
+                ksys_write(syna_testdata->fd, data_buf, strlen(data_buf));
             }
             goto END;
         }
@@ -1077,6 +1059,8 @@ static void synaptics_auto_test(struct seq_file *s, void *chip_data, struct syna
 
 END:
     kfree(raw_data);
+    kfree(buffer_rx);
+    kfree(buffer_tx);
     seq_printf(s, "imageid = 0x%llx, deviceid = 0x%llx\n", syna_testdata->TP_FW, syna_testdata->TP_FW);
     seq_printf(s, "%d error(s). %s\n", error_count, error_count?"":"All test passed.");
     TPD_INFO(" TP auto test %d error(s). %s\n", error_count, error_count?"":"All test passed.");

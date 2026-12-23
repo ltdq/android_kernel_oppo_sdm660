@@ -51,4 +51,3 @@ int spi_write_firmware(struct spi_device *client, u8 *fw, u32 *len_array, u8 arr
 
 
 #endif
-

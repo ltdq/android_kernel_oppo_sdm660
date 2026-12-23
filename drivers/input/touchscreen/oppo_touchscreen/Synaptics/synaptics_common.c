@@ -36,6 +36,40 @@
 
 /*******Part1:Call Back Function implement*******/
 
+/* F12 returns one eight-byte record per slot up to the highest active slot. */
+int synaptics_read_f12(struct i2c_client *client, u8 attention, u8 data,
+		       struct point_info *points, int max_num)
+{
+	u8 buf[TP_MAX_FINGERS][8];
+	int mask, count, ret, i;
+
+	if (max_num < 1 || max_num > TP_MAX_FINGERS)
+		return -EINVAL;
+
+	mask = touch_i2c_read_word(client, attention);
+	if (mask < 0)
+		return mask;
+
+	mask &= GENMASK(max_num - 1, 0);
+	/* Also read the first record on release, as in the vendor driver. */
+	count = max(fls(mask), 1);
+	ret = touch_i2c_read_block(client, data, count * sizeof(buf[0]), buf[0]);
+	if (ret < 0)
+		return ret;
+
+	for (i = 0; i < count; i++) {
+		u8 *slot = buf[i];
+
+		points[i].status = slot[0];
+		points[i].x = ((slot[2] & 0xf) << 8) | slot[1];
+		points[i].y = ((slot[4] & 0xf) << 8) | slot[3];
+		points[i].z = slot[5];
+		points[i].touch_major = max(slot[6], slot[7]);
+		points[i].width_major = ((slot[6] & 0xf) + (slot[7] & 0xf)) / 2;
+	}
+	return mask;
+}
+
 unsigned int extract_uint_le(const unsigned char *ptr)
 {
     return (unsigned int)ptr[0] +
@@ -312,7 +346,7 @@ static int tp_auto_test_read_func(struct seq_file *s, void *v)
 {
     struct touchpanel_data *ts = s->private;
     struct synaptics_proc_operations *syna_ops;
-    struct timespec now_time;
+    struct timespec64 now_time;
     struct rtc_time rtc_now_time;
     const struct firmware *fw = NULL;
     mm_segment_t old_fs;
@@ -357,14 +391,14 @@ static int tp_auto_test_read_func(struct seq_file *s, void *v)
     mutex_lock(&ts->mutex);
 
     //step2: create a file to store test data in /sdcard/Tp_Test
-    getnstimeofday(&now_time);
-    rtc_time_to_tm(now_time.tv_sec, &rtc_now_time);
+    ktime_get_real_ts64(&now_time);
+    rtc_time64_to_tm(now_time.tv_sec, &rtc_now_time);
     sprintf(data_buf, "/sdcard/tp_testlimit_%02d%02d%02d-%02d%02d%02d-utc.csv",
             (rtc_now_time.tm_year + 1900) % 100, rtc_now_time.tm_mon + 1, rtc_now_time.tm_mday,
             rtc_now_time.tm_hour, rtc_now_time.tm_min, rtc_now_time.tm_sec);
     old_fs = get_fs();
     set_fs(KERNEL_DS);
-    fd = sys_open(data_buf, O_WRONLY | O_CREAT | O_TRUNC, 0);
+    fd = ksys_open(data_buf, O_WRONLY | O_CREAT | O_TRUNC, 0);
     if (fd < 0) {
         TPD_INFO("Open log file '%s' failed.\n", data_buf);
         set_fs(old_fs);
@@ -375,7 +409,7 @@ static int tp_auto_test_read_func(struct seq_file *s, void *v)
     if (ret < 0) {
         TPD_INFO("Request firmware failed - %s (%d)\n", ts->panel_data.test_limit_name, ret);
         if (fd >= 0) {
-                sys_close(fd);
+                ksys_close(fd);
                 set_fs(old_fs);
         }
         seq_printf(s, "No limit IMG\n");
@@ -404,7 +438,7 @@ static int tp_auto_test_read_func(struct seq_file *s, void *v)
 
     //step5: close file && release test limit firmware
     if (fd >= 0) {
-        sys_close(fd);
+        ksys_close(fd);
         set_fs(old_fs);
     }
     release_firmware(fw);

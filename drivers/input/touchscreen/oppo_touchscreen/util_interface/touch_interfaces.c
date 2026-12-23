@@ -821,10 +821,15 @@ int spi_write_firmware(struct spi_device *client, u8 *fw, u32 *len_array, u8 arr
     u8 *buf = NULL;
     //unsigned	cs_change:1;
     struct spi_message m;
-    struct spi_transfer t[array_len];
+    struct spi_transfer *t = NULL;
+
+    t = kzalloc(array_len * sizeof(struct spi_transfer), GFP_KERNEL);
+    if (t == NULL) {
+        TPD_INFO("spi_transfer kzalloc error\n");
+        return -ENOMEM;
+    }
 
     spi_message_init(&m);
-    memset(t, 0, sizeof(t));
 
     buf = fw;
     for (i = 0; i < array_len; i++) {
@@ -846,7 +851,6 @@ int spi_write_firmware(struct spi_device *client, u8 *fw, u32 *len_array, u8 arr
     if (unlikely(retry == 5)) {
         TPD_INFO("error, ret=%d\n", ret);
     }
+    kfree(t);
     return ret;
 }
-
-

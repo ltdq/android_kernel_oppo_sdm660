@@ -30,6 +30,9 @@
 #include <soc/oppo/device_info.h>
 
 /*********PART2:Define Area**********************/
+int synaptics_read_f12(struct i2c_client *client, u8 attention, u8 data,
+		       struct point_info *points, int max_num);
+
 #define SYNAPTICS_RMI4_PRODUCT_ID_SIZE 10
 #define SYNAPTICS_RMI4_PRODUCT_INFO_SIZE 2
 
@@ -201,13 +204,6 @@ struct syna_testdata{
     const struct firmware *fw;
     bool fd_support;
     bool fingerprint_underscreen_support;
-};
-
-//import from "android/bootable/bootloader/lk/platform/msm_shared/include/msm_panel.h"
-enum {
-    OPPO16037JDI_R63452_1080P_CMD_PANEL = 13,
-    OPPO16037SAMSUNG_S6E3FA5_1080P_CMD_PANEL = 14,
-    UNKNOWN_PANEL
 };
 
 struct synaptics_proc_operations {

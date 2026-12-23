@@ -1,13 +1,2 @@
-#
-# Makefile for the touchscreen drivers.
-#
-
-# Each configuration option enables a list of files.
-ifeq ($(OPPO_TARGET_DEVICE),MSM_17001)
-obj-$(CONFIG_TOUCHPANEL_SYNAPTICS_S3320) += synaptics_drivers_s3320_17001.o
-else ifeq ($(OPPO_TARGET_DEVICE),MSM_17151)
-obj-$(CONFIG_TOUCHPANEL_SYNAPTICS_S3320) += synaptics_drivers_s3320_17001.o
-else
-obj-$(CONFIG_TOUCHPANEL_SYNAPTICS_S3320) += synaptics_drivers_s3320.o
-endif
-#endif
+# SPDX-License-Identifier: GPL-2.0-only
+obj-y += synaptics_drivers_s3320.o

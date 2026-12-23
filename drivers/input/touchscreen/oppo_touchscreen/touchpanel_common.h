@@ -75,7 +75,8 @@
 #define CHK_BIT(data, flag) ((data) & (flag))
 #define VK_TAB {KEY_MENU, KEY_HOMEPAGE, KEY_BACK, KEY_SEARCH}
 
-#define TOUCH_BIT_CHECK           0x3FF  //max support 10 point report.using for detect non-valid points
+#define TP_MAX_FINGERS            10
+#define TOUCH_BIT_CHECK           GENMASK(TP_MAX_FINGERS - 1, 0)
 #define MAX_FW_NAME_LENGTH        60
 #define MAX_EXTRA_NAME_LENGTH     60
 
@@ -271,7 +272,7 @@ struct firmware_headfile {
 
 struct panel_info {
     char    *fw_name;                               /*FW name*/
-    char    *test_limit_name;                       /*test limit name*/
+    char    test_limit_name[MAX_FW_NAME_LENGTH];                       /*test limit name*/
     char    *extra;                                 /*for some ic, may need other information*/
     const char  *chip_name;                         /*chip name the panel is controlled by*/
     uint32_t TP_FW;                                 /*FW Version Read from IC*/
@@ -742,7 +743,6 @@ void esd_handle_switch(struct esd_information *esd_info, bool on);
 void clear_view_touchdown_flag(void);
 void tp_touch_btnkey_release(void);
 extern int tp_util_get_vendor(struct hw_resource *hw_res, struct panel_info *panel_data);
-extern bool tp_judge_ic_match(char *tp_ic_name);
 __attribute__((weak)) int request_firmware_select(const struct firmware **firmware_p, const char *name, struct device *device)
 {
     return 1;
@@ -759,4 +759,3 @@ bool is_oem_unlocked(void);
 int __init get_oem_verified_boot_state(void);
 
 #endif
-

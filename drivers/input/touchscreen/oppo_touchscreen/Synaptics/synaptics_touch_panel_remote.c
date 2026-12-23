@@ -1029,4 +1029,3 @@ void unregister_remote_device(void)
    MODULE_DESCRIPTION("Synaptics DSX RMI Dev Module");
    MODULE_LICENSE("GPL v2");
  */
-

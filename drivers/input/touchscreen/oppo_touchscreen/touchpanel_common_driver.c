@@ -688,7 +688,7 @@ static void tp_touch_handle(struct touchpanel_data *ts)
     int i = 0;
     uint8_t finger_num = 0, touch_near_edge = 0, finger_num_center = 0;
     int obj_attention = 0;
-    struct point_info points[ts->max_num];
+    struct point_info points[TP_MAX_FINGERS] = { 0 };
     struct corner_info corner[4];
     static bool up_status = false;
     static struct point_info last_point = {.x = 0, .y = 0};
@@ -700,7 +700,6 @@ static void tp_touch_handle(struct touchpanel_data *ts)
         return;
     }
 
-    memset(points, 0, sizeof(points));
     memset(corner, 0, sizeof(corner));
 
     if (time_after(jiffies, ts->monitor_data.monitor_down) && ts->monitor_data.monitor_down) {
@@ -708,7 +707,7 @@ static void tp_touch_handle(struct touchpanel_data *ts)
         TPD_DEBUG("ts->monitor_data.monitor_down %lu jiffies %lu\n", ts->monitor_data.monitor_down, jiffies);
     }
     obj_attention = ts->ts_ops->get_touch_points(ts->chip_data, points, ts->max_num);
-    if (obj_attention == -EINVAL) {
+    if (obj_attention < 0) {
         TPD_INFO("Invalid points, ignore..\n");
         return;
     }
@@ -2208,10 +2207,10 @@ static ssize_t proc_fw_update_write(struct file *file, const char __user *page, 
 #ifdef CONFIG_TOUCHPANEL_MTK_PLATFORM
     if (ts->boot_mode == KERNEL_POWER_OFF_CHARGING_BOOT)
 #else
-    if (ts->boot_mode == MSM_BOOT_MODE__CHARGE)
+    if (qpnp_is_power_off_charging())
 #endif
     {
-        TPD_INFO("boot mode is MSM_BOOT_MODE__CHARGE,not need update tp firmware\n");
+        TPD_INFO("skip firmware update during power-off charging\n");
         return size;
     }
 
@@ -4743,10 +4742,8 @@ static void init_parse_dts(struct device *dev, struct touchpanel_data *ts)
 
     // resolution info
     rc = of_property_read_u32(np, "touchpanel,max-num-support", &ts->max_num);
-    if (rc) {
-        TPD_INFO("ts->max_num not specified\n");
-        ts->max_num = 10;
-    }
+    if (rc || ts->max_num < 1 || ts->max_num > TP_MAX_FINGERS)
+        ts->max_num = TP_MAX_FINGERS;
 
     rc = of_property_read_u32_array(np, "touchpanel,tx-rx-num", tx_rx_num, 2);
     if (rc) {
@@ -5245,7 +5242,8 @@ int register_common_touch_device(struct touchpanel_data *pdata)
     }
 
     //step8 : touchpanel vendor
-    tp_util_get_vendor(&ts->hw_res, &ts->panel_data);
+    if (tp_util_get_vendor(&ts->hw_res, &ts->panel_data))
+        dev_warn(ts->dev, "No firmware for this OPPO project\n");
     if (ts->ts_ops->get_vendor) {
         ts->ts_ops->get_vendor(ts->chip_data, &ts->panel_data);
     }
