@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "../sdm660.dtsi"
+#include "../msm-pm660a.dtsi"
+#include "../sdm660-internal-codec.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. SDM 660 PM660 + PM660A MTP";
+	compatible = "qcom,sdm660-mtp", "qcom,sdm660", "qcom,mtp";
+	qcom,pmic-id = <0x0001001b 0x0001011a 0 0>,
+		       <0x0001001b 0x0002001a 0 0>,
+		       <0x0001001b 0x0202001a 0 0>;
+
+	/* KGSL filters the active GPU frequencies by speed bin at probe. */
+	gpu_busmon_opps: gpu-busmon-opp-table {
+		compatible = "operating-points-v2";
+		opp-160000000 { opp-hz = /bits/ 64 <160000000>; };
+		opp-266000000 { opp-hz = /bits/ 64 <266000000>; };
+		opp-370000000 { opp-hz = /bits/ 64 <370000000>; };
+		opp-430000000 { opp-hz = /bits/ 64 <430000000>; };
+		opp-465000000 { opp-hz = /bits/ 64 <465000000>; };
+		opp-585000000 { opp-hz = /bits/ 64 <585000000>; };
+		opp-588000000 { opp-hz = /bits/ 64 <588000000>; };
+		opp-647000000 { opp-hz = /bits/ 64 <647000000>; };
+		opp-700000000 { opp-hz = /bits/ 64 <700000000>; };
+		opp-750000000 { opp-hz = /bits/ 64 <750000000>; };
+	};
+};
+
+/* Keep the OPPO modem and DSP carveouts alongside the eMMC boot path. */
+
+&removed_regions1 {
+	reg = <0x0 0x86200000 0x0 0x4900000>;
+};
+
+&adsp_fw_mem {
+	reg = <0x0 0x92a00000 0x0 0x2000000>;
+};
+
+&pil_mba_mem {
+	reg = <0x0 0x94a00000 0x0 0x200000>;
+};
+
+&cdsp_fw_mem {
+	reg = <0x0 0x94c00000 0x0 0x600000>;
+};
+
+&cont_splash_mem {
+	reg = <0x0 0x9d400000 0x0 0x2400000>;
+};
+
+&soc {
+	/delete-node/ qcom,rmtfs_sharedmem@0;
+
+	qcom,rmtfs_sharedmem@85e00000 {
+		compatible = "qcom,sharedmem-uio";
+		reg = <0x85e00000 0x200000>;
+		reg-names = "rmtfs";
+		qcom,client-id = <0x00000001>;
+	};
+
+	qcom,oembackup_sharedmem@0 {
+		compatible = "qcom,sharedmem-uio";
+		reg = <0x0 0x00100000>;
+		reg-names = "oembackup";
+		qcom,client-id = <0x00000004>;
+	};
+};
+
+&qcom_seecom {
+	reg = <0x86d00000 0x03e00000>;
+
+	/delete-property/ qcom,fde-key-size;
+};
+
+&mem_client_3_size {
+	qcom,peripheral-size = <0xf00000>;
+};
+
+&wdog {
+	qcom,bark-time = <20000>;
+};
+
+&{/soc/qcom,qbt1000} {
+	status = "disabled";
+};
+
+&uartblsp1dm1 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart_console_active>;
+};
+
+&msm_gpu {
+	qcom,gpu-quirk-legacy-rptr;
+};
+
+&msm_bus {
+	operating-points-v2 = <&gpu_busmon_opps>;
+};
+
+&soc {
+	qcom,msm-ssc-sensors {
+		compatible = "qcom,msm-ssc-sensors";
+	};
+};
+
+&{/firmware/android} {
+	boot_devices = "soc/c0c4000.sdhci";
+	/delete-node/ vbmeta;
+	/delete-node/ fstab;
+};
+
+&usb3 {
+	extcon = <&pm660_charger>;
+	vbus_dwc3-supply = <&smb2_vbus>;
+};
+
+&{/soc/ssusb@a800000/dwc3@a800000} {
+	usb-phy = <&qusb_phy0>, <&usb_nop_phy>;
+	maximum-speed = "high-speed";
+	/delete-property/ snps,usb3_lpm_capable;
+};
+
+&qusb_phy0 {
+	qcom,qusb-phy-init-seq = <0xb8 0x80
+				    0x8f 0x84
+				    0x83 0x88
+				    0xc7 0x8c
+				    0x30 0x08
+				    0x79 0x0c
+				    0x21 0x10
+				    0x14 0x9c
+				    0x9f 0x1c
+				    0x00 0x18>;
+};
+
+&ssphy {
+	status = "disabled";
+};
+
+&pm660_pdphy {
+	status = "disabled";
+};
+
+&mdss_dp_ctrl {
+	status = "disabled";
+};
+
+&ufs1 {
+	status = "disabled";
+};
+
+&ufsphy1 {
+	status = "disabled";
+};
+
+&ufs_ice {
+	status = "disabled";
+};
+
+&sdhc_1 {
+	/* device core power supply */
+	vdd-supply = <&pm660l_l4>;
+	qcom,vdd-voltage-level = <2950000 2950000>;
+	qcom,vdd-current-level = <200 570000>;
+
+	/* device communication power supply */
+	vdd-io-supply = <&pm660_l8>;
+	qcom,vdd-io-always-on;
+	qcom,vdd-io-lpm-sup;
+	qcom,vdd-io-voltage-level = <1800000 1800000>;
+	qcom,vdd-io-current-level = <200 325000>;
+
+	pinctrl-names = "active", "sleep";
+	pinctrl-0 = <&sdc1_clk_on &sdc1_cmd_on &sdc1_data_on &sdc1_rclk_on>;
+	pinctrl-1 = <&sdc1_clk_off &sdc1_cmd_off &sdc1_data_off &sdc1_rclk_off>;
+
+	status = "ok";
+};
+
+&sdc1_clk_on {
+	config {
+		drive-strength = <10>;
+	};
+};
+
+&soc {
+	sdhc2_vdd_vreg: sdhc2_vdd_vreg {
+		compatible = "regulator-fixed";
+		regulator-name = "sdhc2_vdd_vreg";
+		startup-delay-us = <0>;
+		enable-active-high;
+		gpio = <&tlmm 52 0>;
+	};
+};
+
+&sdhc_2 {
+	/* device core power supply */
+	vdd-supply = <&sdhc2_vdd_vreg>;
+	qcom,vdd-voltage-level = <2950000 2950000>;
+	qcom,vdd-current-level = <15000 800000>;
+
+	/* device communication power supply */
+	vdd-io-supply = <&pm660l_l2>;
+	qcom,vdd-io-voltage-level = <1800000 2950000>;
+	qcom,vdd-io-current-level = <200 22000>;
+
+	pinctrl-names = "default", "active", "sleep";
+	pinctrl-0 = <&sdc2_cd_on &sim1_cd_on &sim2_cd_on>;
+	pinctrl-1 = <&sdc2_clk_on &sdc2_cmd_on &sdc2_data_on &sdc2_cd_on>;
+	pinctrl-2 = <&sdc2_clk_off &sdc2_cmd_off &sdc2_data_off &sdc2_cd_off>;
+
+	#address-cells = <0>;
+	interrupt-parent = <&sdhc_2>;
+	interrupts = <GIC_SPI 1 IRQ_TYPE_EDGE_FALLING>;
+	#interrupt-cells = <1>;
+	interrupt-map-mask = <0xffffffff>;
+	interrupt-map = <0 &intc 0 0 125 IRQ_TYPE_LEVEL_HIGH
+			1 &intc 0 0 221 IRQ_TYPE_LEVEL_HIGH
+			2 &tlmm 54 IRQ_TYPE_LEVEL_HIGH>;
+	interrupt-names = "hc_irq", "pwr_irq", "status_irq";
+	cd-gpios = <&tlmm 54 GPIO_ACTIVE_HIGH>;
+
+	status = "ok";
+};
+
+&tlmm {
+	sim1_cd_on: sim1_cd_on {
+		mux { pins = "gpio90"; function = "gpio"; };
+		config { pins = "gpio90"; bias-pull-up; drive-strength = <2>; };
+	};
+	sim1_cd_off: sim1_cd_off {
+		mux { pins = "gpio90"; function = "gpio"; };
+		config { pins = "gpio90"; bias-pull-up; drive-strength = <2>; };
+	};
+	sim2_cd_on: sim2_cd_on {
+		mux { pins = "gpio86"; function = "gpio"; };
+		config { pins = "gpio86"; bias-pull-up; drive-strength = <2>; };
+	};
+	sim2_cd_off: sim2_cd_off {
+		mux { pins = "gpio86"; function = "gpio"; };
+		config { pins = "gpio86"; bias-pull-up; drive-strength = <2>; };
+	};
+};
+
+&pm660l_gpios {
+	key_vol_up {
+		key_vol_up_default {
+			pins = "gpio8";
+		};
+	};
+	key_vol_down {
+		key_vol_down_default: key_vol_down_default {
+			pins = "gpio5";
+			function = "normal";
+			input-enable;
+			bias-pull-up;
+			power-source = <0>;
+		};
+	};
+};
+
+&pm660l_rgb_led {
+	/delete-node/ red;
+
+	green {
+		label = "button-backlight";
+		/delete-property/ linux,default-trigger;
+	};
+
+	blue {
+		label = "white";
+		/delete-property/ linux,default-trigger;
+	};
+};
+
+&pm660_pon {
+	qcom,clear-warm-reset;
+};
+
+&spmi_bus {
+	qcom,pm660@1 {
+		/delete-node/ qcom,haptic@c000;
+		pm660_haptics: qcom,haptic@c000 {
+			compatible = "qcom,qpnp-haptic";
+			reg = <0xc000 0x100>;
+			interrupts = <0x1 0xc0 0x0 IRQ_TYPE_EDGE_BOTH>,
+				     <0x1 0xc0 0x1 IRQ_TYPE_EDGE_BOTH>;
+			interrupt-names = "sc-irq", "play-irq";
+			qcom,pmic-revid = <&pm660_revid>;
+			qcom,pmic-misc = <&pm660_misc>;
+			qcom,misc-clk-trim-error-reg = <0xf3>;
+			qcom,actuator-type = "erm";
+			qcom,play-mode = "direct";
+			qcom,vmax-mv = <3200>;
+			qcom,ilim-ma = <800>;
+			qcom,wave-shape = "square";
+			qcom,wave-play-rate-us = <6667>;
+			qcom,int-pwm-freq-khz = <505>;
+			qcom,sc-deb-cycles = <8>;
+			qcom,brake-pattern = [03 03 00 00];
+			qcom,lra-high-z = "opt0";
+			qcom,lra-auto-res-mode = "qwd";
+			qcom,lra-calibrate-at-eop = <0>;
+			qcom,correct-lra-drive-freq;
+			qcom,vib-timemin-ms = <35>;
+		};
+	};
+};
+
+&soc {
+	gpio_keys {
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_vol_up_default &key_vol_down_default>;
+		/delete-property/ pinctrl-1;
+
+		/delete-node/ camera_focus;
+		/delete-node/ camera_snapshot;
+		vol_up {
+			gpios = <&pm660l_gpios 8 0x1>;
+		};
+		vol_down {
+			label = "volume_down";
+			gpios = <&pm660l_gpios 5 0x1>;
+			linux,input-type = <1>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpio-key,wakeup;
+			debounce-interval = <15>;
+		};
+	};
+};

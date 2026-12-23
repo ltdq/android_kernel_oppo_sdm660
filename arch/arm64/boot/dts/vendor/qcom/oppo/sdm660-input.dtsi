@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&soc {
+	touchpanel_vdd: touchpanel_vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touchpanel_vdd";
+		startup-delay-us = <0>;
+		enable-active-high;
+		gpio = <&tlmm 15 0>;
+	};
+};
+
+&tlmm {
+	oppo_fp_common {
+		gpio_id1_default: gpio_id1_default {
+			mux { pins = "gpio62"; function = "gpio"; };
+			config { pins = "gpio62"; drive-strength = <2>; bias-pull-up; input-enable; };
+		};
+		gpio_id2_default: gpio_id2_default {
+			mux { pins = "gpio74"; function = "gpio"; };
+			config { pins = "gpio74"; drive-strength = <2>; bias-pull-up; input-enable; };
+		};
+		gpio_id3_default: gpio_id3_default {
+			mux { pins = "gpio77"; function = "gpio"; };
+			config { pins = "gpio77"; drive-strength = <2>; bias-pull-up; input-enable; };
+		};
+	};
+
+	fpc_fpc1020 {
+		gpio_vdd_en_default: gpio_vdd_en_default {
+			mux { pins = "gpio40"; function = "gpio"; };
+			config { pins = "gpio40"; drive-strength = <2>; bias-pull-down; output-low; };
+		};
+		gpio_fpc_irq_default: gpio_fpc_irq_default {
+			mux { pins = "gpio72"; function = "gpio"; };
+			config { pins = "gpio72"; drive-strength = <2>; bias-pull-up; input-enable; };
+		};
+	};
+};
+
+&tlmm {
+	ts_int_active: ts_int_active {
+		mux { pins = "gpio67"; function = "gpio"; };
+		config { pins = "gpio67"; drive-strength = <8>; bias-pull-up; };
+	};
+	ts_reset_active: ts_reset_active {
+		mux { pins = "gpio66"; function = "gpio"; };
+		config { pins = "gpio66"; drive-strength = <8>; bias-disable; };
+	};
+};
+
+&soc {
+	oppo_fp_common {
+		compatible = "oppo,fp_common";
+		oppo,fp-id1 = <&tlmm 62 0x00>;
+		oppo,fp-id2 = <&tlmm 74 0x00>;
+		oppo,fp-id3 = <&tlmm 77 0x00>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_id1_default &gpio_id2_default &gpio_id3_default>;
+	};
+	fpc_fpc1020 {
+		compatible = "fpc,fpc1020";
+		fpc,irq-gpio = <&tlmm 72 0x00>;
+		fpc,vdd_en = <&tlmm 40 0x00>;
+		vdd_io-supply = <&pm660_l13>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_vdd_en_default &gpio_fpc_irq_default>;
+	};
+};
+
+&i2c_1 {
+	qcom,disable-dma;
+};
