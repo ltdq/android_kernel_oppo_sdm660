@@ -3305,6 +3305,33 @@ err:
 	return ret;
 }
 
+/*
+ * The R11 voice frontends use platform-only components. ASoC 4.19
+ * defers missing DAIs but can bind a link without its PCM platform.
+ */
+static int r11_require_pcm_platform(struct device *dev, const char *name)
+{
+	struct device_node *platform;
+	int index, ret = 0;
+
+	index = of_property_match_string(dev->of_node, "asoc-platform-names",
+					 name);
+	if (index < 0)
+		return index;
+
+	platform = of_parse_phandle(dev->of_node, "asoc-platform", index);
+	if (!of_device_is_available(platform)) {
+		dev_err(dev, "Missing or disabled PCM platform %s\n", name);
+		ret = -EINVAL;
+	} else if (!soc_find_component_locked(platform, NULL)) {
+		dev_dbg(dev, "Waiting for PCM platform %s\n", name);
+		ret = -EPROBE_DEFER;
+	}
+	of_node_put(platform);
+
+	return ret;
+}
+
 /**
  * msm_int_cdc_init - internal codec machine specific init.
  *
@@ -3313,15 +3340,29 @@ err:
  * @card: sound card pointer reference
  * @mbhc_cfg: MBHC config reference
  *
- * Returns 0.
+ * Returns 0 on success or a negative error for an unavailable PCM platform.
  */
 int msm_int_cdc_init(struct platform_device *pdev,
 		     struct msm_asoc_mach_data *pdata,
 		     struct snd_soc_card **card,
 		     struct wcd_mbhc_config *mbhc_cfg)
 {
-	mbhc_cfg->external_hph_pa = of_property_match_string(pdev->dev.of_node,
-						  "oppo,headphone-pa", "akm") >= 0;
+	struct device_node *np = pdev->dev.of_node;
+	bool akm = of_property_match_string(np, "oppo,headphone-pa", "akm") >= 0;
+	int ret;
+
+	/* Check both providers before changing the shared card or MBHC state. */
+	if (akm && of_device_is_compatible(np, "qcom,sdm660-asoc-snd")) {
+		ret = r11_require_pcm_platform(&pdev->dev, "msm-pcm-voice");
+		if (ret)
+			return ret;
+
+		ret = r11_require_pcm_platform(&pdev->dev, "msm-voip-dsp");
+		if (ret)
+			return ret;
+	}
+
+	mbhc_cfg->external_hph_pa = akm;
 	mbhc_cfg->detect_extn_cable = !mbhc_cfg->external_hph_pa;
 	mbhc_cfg->linein_th = mbhc_cfg->external_hph_pa ? 0 : 5000;
 	mbhc_cfg_ptr = mbhc_cfg;
