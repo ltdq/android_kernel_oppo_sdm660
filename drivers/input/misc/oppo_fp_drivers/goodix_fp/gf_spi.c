@@ -1,6 +1,6 @@
 /************************************************************************************
  ** File: - SDM660.LA.1.0\android\vendor\oppo_app\fingerprints_hal\drivers\goodix_fp\gf_spi.c
- ** VENDOR_EDIT
+ ** OPPO fingerprint driver
  ** Copyright (C), 2008-2017, OPPO Mobile Comm Corp., Ltd
  **
  ** Description:
@@ -21,7 +21,7 @@
  **  Ran.Chen        2017/12/07      remove power_off in release for Power supply timing
  **  Ran.Chen        2018/01/29      modify for fp_id, Code refactoring
  ************************************************************************************/
-#define pr_fmt(fmt)    KBUILD_MODNAME ": " fmt
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/init.h>
 #include <linux/module.h>
@@ -49,885 +49,597 @@
 #include <linux/fb.h>
 #include <linux/pm_qos.h>
 #include <linux/cpufreq.h>
-//#include <linux/wakelock.h>
-//modify for kernel-4.9
 #include "../include/wakelock.h"
 #include "gf_spi.h"
 #include "../include/oppo_fp_common.h"
-#if defined(USE_SPI_BUS)
-#include <linux/spi/spi.h>
-#include <linux/spi/spidev.h>
-#elif defined(USE_PLATFORM_BUS)
 #include <linux/platform_device.h>
-#endif
-
-#define VER_MAJOR   1
-#define VER_MINOR   2
-#define PATCH_LEVEL 9
 
 #define WAKELOCK_HOLD_TIME 500 /* in ms */
 #define SENDCMD_WAKELOCK_HOLD_TIME 1000 /* in ms */
 
-#define GF_SPIDEV_NAME       "goodix,goodix_fp"
+#define GF_SPIDEV_NAME "goodix,goodix_fp"
 /*device name after register in charater*/
-#define GF_DEV_NAME          "goodix_fp"
-#define GF_INPUT_NAME        "qwerty"
+#define GF_DEV_NAME "goodix_fp"
+#define GF_INPUT_NAME "qwerty"
 
-#define CHRD_DRIVER_NAME     "goodix_fp_spi"
-#define CLASS_NAME           "goodix_fp"
+#define CHRD_DRIVER_NAME "goodix_fp_spi"
+#define CLASS_NAME "goodix_fp"
 
-#define N_SPI_MINORS         32	/* ... up to 256 */
-static int SPIDEV_MAJOR;
-
-static DECLARE_BITMAP(minors, N_SPI_MINORS);
+static int gf_major;
 static LIST_HEAD(device_list);
 static DEFINE_MUTEX(device_list_lock);
 static struct wake_lock fp_wakelock;
 static struct wake_lock gf_cmd_wakelock;
 static struct gf_dev gf;
 
-struct gf_key_map maps[] = {
-        { EV_KEY, GF_KEY_INPUT_HOME },
-        { EV_KEY, GF_KEY_INPUT_MENU },
-        { EV_KEY, GF_KEY_INPUT_BACK },
-        { EV_KEY, GF_KEY_INPUT_POWER },
+static const struct gf_key_map maps[] = {
+	{ EV_KEY, GF_KEY_INPUT_HOME },
+	{ EV_KEY, GF_KEY_INPUT_MENU },
+	{ EV_KEY, GF_KEY_INPUT_BACK },
+	{ EV_KEY, GF_KEY_INPUT_POWER },
 #if defined(SUPPORT_NAV_EVENT)
-        { EV_KEY, GF_NAV_INPUT_UP },
-        { EV_KEY, GF_NAV_INPUT_DOWN },
-        { EV_KEY, GF_NAV_INPUT_RIGHT },
-        { EV_KEY, GF_NAV_INPUT_LEFT },
-        { EV_KEY, GF_KEY_INPUT_CAMERA },
-        { EV_KEY, GF_NAV_INPUT_CLICK },
-        { EV_KEY, GF_NAV_INPUT_DOUBLE_CLICK },
-        { EV_KEY, GF_NAV_INPUT_LONG_PRESS },
-        { EV_KEY, GF_NAV_INPUT_HEAVY },
+	{ EV_KEY, GF_NAV_INPUT_UP },
+	{ EV_KEY, GF_NAV_INPUT_DOWN },
+	{ EV_KEY, GF_NAV_INPUT_RIGHT },
+	{ EV_KEY, GF_NAV_INPUT_LEFT },
+	{ EV_KEY, GF_KEY_INPUT_CAMERA },
+	{ EV_KEY, GF_NAV_INPUT_CLICK },
+	{ EV_KEY, GF_NAV_INPUT_DOUBLE_CLICK },
+	{ EV_KEY, GF_NAV_INPUT_LONG_PRESS },
+	{ EV_KEY, GF_NAV_INPUT_HEAVY },
 #endif
 };
 
 static void gf_enable_irq(struct gf_dev *gf_dev)
 {
-        if (gf_dev->irq_enabled) {
-                pr_warn("IRQ has been enabled.\n");
-        } else {
-                enable_irq(gf_dev->irq);
-                gf_dev->irq_enabled = 1;
-        }
+	if (gf_dev->irq_enabled) {
+		pr_warn("IRQ has been enabled.\n");
+	} else {
+		enable_irq(gf_dev->irq);
+		gf_dev->irq_enabled = 1;
+	}
 }
 
 static void gf_disable_irq(struct gf_dev *gf_dev)
 {
-        if (gf_dev->irq_enabled) {
-                gf_dev->irq_enabled = 0;
-                disable_irq(gf_dev->irq);
-        } else {
-                pr_warn("IRQ has been disabled.\n");
-        }
+	if (gf_dev->irq_enabled) {
+		gf_dev->irq_enabled = 0;
+		disable_irq(gf_dev->irq);
+	} else {
+		pr_warn("IRQ has been disabled.\n");
+	}
 }
-
-#ifdef AP_CONTROL_CLK
-static long spi_clk_max_rate(struct clk *clk, unsigned long rate)
-{
-        long lowest_available, nearest_low, step_size, cur;
-        long step_direction = -1;
-        long guess = rate;
-        int max_steps = 10;
-
-        cur = clk_round_rate(clk, rate);
-        if (cur == rate) {
-                return rate;
-        }
-        /* if we got here then: cur > rate */
-        lowest_available = clk_round_rate(clk, 0);
-        if (lowest_available > rate)
-        return -EINVAL;
-
-        step_size = (rate - lowest_available) >> 1;
-        nearest_low = lowest_available;
-
-        while (max_steps-- && step_size) {
-        guess += step_size * step_direction;
-        cur = clk_round_rate(clk, guess);
-
-        if ((cur < rate) && (cur > nearest_low)) {
-                nearest_low = cur;
-        }
-        /*
-         * if we stepped too far, then start stepping in the other
-         * direction with half the step size
-         */
-        if (((cur > rate) && (step_direction > 0))
-                || ((cur < rate) && (step_direction < 0))) {
-                step_direction = -step_direction;
-                step_size >>= 1;
-                }
-        }
-        return nearest_low;
-}
-
-static void spi_clock_set(struct gf_dev *gf_dev, int speed)
-{
-        long rate;
-        int rc;
-
-        rate = spi_clk_max_rate(gf_dev->core_clk, speed);
-        if (rate < 0) {
-        pr_info("%s: no match found for requested clock frequency:%d",
-                __func__, speed);
-        return;
-        }
-
-        rc = clk_set_rate(gf_dev->core_clk, rate);
-}
-
-static int gfspi_ioctl_clk_init(struct gf_dev *data)
-{
-        pr_debug("%s: enter\n", __func__);
-
-        data->clk_enabled = 0;
-        data->core_clk = clk_get(&data->spi->dev, "core_clk");
-        if (IS_ERR_OR_NULL(data->core_clk)) {
-        pr_err("%s: fail to get core_clk\n", __func__);
-        return -EPERM;
-        }
-        data->iface_clk = clk_get(&data->spi->dev, "iface_clk");
-        if (IS_ERR_OR_NULL(data->iface_clk)) {
-                pr_err("%s: fail to get iface_clk\n", __func__);
-                clk_put(data->core_clk);
-        data->core_clk = NULL;
-        return -ENOENT;
-        }
-        return 0;
-}
-
-static int gfspi_ioctl_clk_enable(struct gf_dev *data)
-{
-        int err;
-
-        pr_debug("%s: enter\n", __func__);
-
-        if (data->clk_enabled)
-        return 0;
-
-        err = clk_prepare_enable(data->core_clk);
-        if (err) {
-                pr_debug("%s: fail to enable core_clk\n", __func__);
-        return -EPERM;
-        }
-
-        err = clk_prepare_enable(data->iface_clk);
-        if (err) {
-                pr_debug("%s: fail to enable iface_clk\n", __func__);
-                clk_disable_unprepare(data->core_clk);
-                return -ENOENT;
-        }
-
-        data->clk_enabled = 1;
-
-        return 0;
-}
-
-static int gfspi_ioctl_clk_disable(struct gf_dev *data)
-{
-        pr_debug("%s: enter\n", __func__);
-
-        if (!data->clk_enabled) {
-                return 0;
-        }
-
-        clk_disable_unprepare(data->core_clk);
-        clk_disable_unprepare(data->iface_clk);
-        data->clk_enabled = 0;
-
-        return 0;
-}
-
-static int gfspi_ioctl_clk_uninit(struct gf_dev *data)
-{
-        pr_debug("%s: enter\n", __func__);
-
-        if (data->clk_enabled) {
-        gfspi_ioctl_clk_disable(data);
-        }
-
-        if (!IS_ERR_OR_NULL(data->core_clk)) {
-                clk_put(data->core_clk);
-                data->core_clk = NULL;
-        }
-
-        if (!IS_ERR_OR_NULL(data->iface_clk)) {
-                clk_put(data->iface_clk);
-                data->iface_clk = NULL;
-        }
-
-        return 0;
-}
-#endif
 
 static void nav_event_input(struct gf_dev *gf_dev, gf_nav_event_t nav_event)
 {
-        uint32_t nav_input = 0;
+	uint32_t nav_input = 0;
 
-        switch (nav_event) {
-        case GF_NAV_FINGER_DOWN:
-            pr_debug("%s nav finger down\n", __func__);
-            break;
+	switch (nav_event) {
+	case GF_NAV_FINGER_DOWN:
+		pr_debug("%s nav finger down\n", __func__);
+		break;
 
-        case GF_NAV_FINGER_UP:
-            pr_debug("%s nav finger up\n", __func__);
-            break;
+	case GF_NAV_FINGER_UP:
+		pr_debug("%s nav finger up\n", __func__);
+		break;
 
-        case GF_NAV_DOWN:
-            nav_input = GF_NAV_INPUT_DOWN;
-            pr_debug("%s nav down\n", __func__);
-            break;
+	case GF_NAV_DOWN:
+		nav_input = GF_NAV_INPUT_DOWN;
+		pr_debug("%s nav down\n", __func__);
+		break;
 
-        case GF_NAV_UP:
-            nav_input = GF_NAV_INPUT_UP;
-            pr_debug("%s nav up\n", __func__);
-            break;
+	case GF_NAV_UP:
+		nav_input = GF_NAV_INPUT_UP;
+		pr_debug("%s nav up\n", __func__);
+		break;
 
-        case GF_NAV_LEFT:
-            nav_input = GF_NAV_INPUT_LEFT;
-            pr_debug("%s nav left\n", __func__);
-            break;
+	case GF_NAV_LEFT:
+		nav_input = GF_NAV_INPUT_LEFT;
+		pr_debug("%s nav left\n", __func__);
+		break;
 
-        case GF_NAV_RIGHT:
-            nav_input = GF_NAV_INPUT_RIGHT;
-            pr_debug("%s nav right\n", __func__);
-            break;
+	case GF_NAV_RIGHT:
+		nav_input = GF_NAV_INPUT_RIGHT;
+		pr_debug("%s nav right\n", __func__);
+		break;
 
-        case GF_NAV_CLICK:
-            nav_input = GF_NAV_INPUT_CLICK;
-            pr_debug("%s nav click\n", __func__);
-            break;
+	case GF_NAV_CLICK:
+		nav_input = GF_NAV_INPUT_CLICK;
+		pr_debug("%s nav click\n", __func__);
+		break;
 
-        case GF_NAV_HEAVY:
-            nav_input = GF_NAV_INPUT_HEAVY;
-            pr_debug("%s nav heavy\n", __func__);
-            break;
+	case GF_NAV_HEAVY:
+		nav_input = GF_NAV_INPUT_HEAVY;
+		pr_debug("%s nav heavy\n", __func__);
+		break;
 
-        case GF_NAV_LONG_PRESS:
-            nav_input = GF_NAV_INPUT_LONG_PRESS;
-            pr_debug("%s nav long press\n", __func__);
-            break;
+	case GF_NAV_LONG_PRESS:
+		nav_input = GF_NAV_INPUT_LONG_PRESS;
+		pr_debug("%s nav long press\n", __func__);
+		break;
 
-        case GF_NAV_DOUBLE_CLICK:
-            nav_input = GF_NAV_INPUT_DOUBLE_CLICK;
-            pr_debug("%s nav double click\n", __func__);
-            break;
+	case GF_NAV_DOUBLE_CLICK:
+		nav_input = GF_NAV_INPUT_DOUBLE_CLICK;
+		pr_debug("%s nav double click\n", __func__);
+		break;
 
-        default:
-            pr_warn("%s unknown nav event: %d\n", __func__, nav_event);
-            break;
-    }
+	default:
+		pr_warn("%s unknown nav event: %d\n", __func__, nav_event);
+		break;
+	}
 
-    if ((nav_event != GF_NAV_FINGER_DOWN) && (nav_event != GF_NAV_FINGER_UP)) {
-        input_report_key(gf_dev->input, nav_input, 1);
-        input_sync(gf_dev->input);
-        input_report_key(gf_dev->input, nav_input, 0);
-        input_sync(gf_dev->input);
-    }
+	if ((nav_event != GF_NAV_FINGER_DOWN) &&
+	    (nav_event != GF_NAV_FINGER_UP)) {
+		input_report_key(gf_dev->input, nav_input, 1);
+		input_sync(gf_dev->input);
+		input_report_key(gf_dev->input, nav_input, 0);
+		input_sync(gf_dev->input);
+	}
 }
 
 static irqreturn_t gf_irq(int irq, void *handle)
 {
 #if defined(GF_NETLINK_ENABLE)
-        char msg = GF_NET_EVENT_IRQ;
-        wake_lock_timeout(&fp_wakelock, msecs_to_jiffies(WAKELOCK_HOLD_TIME));
-        sendnlmsg(&msg);
-#elif defined (GF_FASYNC)
-        struct gf_dev *gf_dev = &gf;
-        if (gf_dev->async)
-                kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
+	char msg = GF_NET_EVENT_IRQ;
+	wake_lock_timeout(&fp_wakelock, msecs_to_jiffies(WAKELOCK_HOLD_TIME));
+	sendnlmsg(&msg);
+#elif defined(GF_FASYNC)
+	struct gf_dev *gf_dev = &gf;
+	if (gf_dev->async)
+		kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
 #endif
 
-        return IRQ_HANDLED;
+	return IRQ_HANDLED;
 }
 
 static int irq_setup(struct gf_dev *gf_dev)
 {
-        int status;
+	int status;
 
-        gf_dev->irq = gf_irq_num(gf_dev);
-        status = request_threaded_irq(gf_dev->irq, NULL, gf_irq,
-                IRQF_TRIGGER_RISING | IRQF_ONESHOT,
-        "gf", gf_dev);
-
-        if (status) {
-                pr_err("failed to request IRQ:%d\n", gf_dev->irq);
-                return status;
-        }
-        enable_irq_wake(gf_dev->irq);
-        gf_dev->irq_enabled = 1;
-
-        return status;
+	status = request_threaded_irq(gf_dev->irq, NULL, gf_irq,
+				      IRQF_TRIGGER_RISING | IRQF_ONESHOT, "gf",
+				      gf_dev);
+	if (status)
+		return status;
+	status = enable_irq_wake(gf_dev->irq);
+	if (status) {
+		free_irq(gf_dev->irq, gf_dev);
+		return status;
+	}
+	gf_dev->irq_enabled = true;
+	return 0;
 }
 
 static void irq_cleanup(struct gf_dev *gf_dev)
 {
-        gf_dev->irq_enabled = 0;
-        disable_irq(gf_dev->irq);
-        disable_irq_wake(gf_dev->irq);
-        free_irq(gf_dev->irq, gf_dev);//need modify
+	disable_irq_wake(gf_dev->irq);
+	free_irq(gf_dev->irq, gf_dev);
+	gf_dev->irq_enabled = false;
 }
 
 static void gf_kernel_key_input(struct gf_dev *gf_dev, struct gf_key *gf_key)
 {
-        uint32_t key_input = 0;
-        if (GF_KEY_HOME == gf_key->key) {
-                key_input = GF_KEY_INPUT_HOME;
-        } else if (GF_KEY_POWER == gf_key->key) {
-                key_input = GF_KEY_INPUT_POWER;
-        } else if (GF_KEY_CAMERA == gf_key->key) {
-                key_input = GF_KEY_INPUT_CAMERA;
-        } else {
-                /* add special key define */
-                key_input = gf_key->key;
-        }
-        pr_info("%s: received key event[%d], key=%d, value=%d\n",
-                __func__, key_input, gf_key->key, gf_key->value);
+	uint32_t key_input = 0;
+	if (GF_KEY_HOME == gf_key->key) {
+		key_input = GF_KEY_INPUT_HOME;
+	} else if (GF_KEY_POWER == gf_key->key) {
+		key_input = GF_KEY_INPUT_POWER;
+	} else if (GF_KEY_CAMERA == gf_key->key) {
+		key_input = GF_KEY_INPUT_CAMERA;
+	} else {
+		/* add special key define */
+		key_input = gf_key->key;
+	}
+	pr_info("%s: received key event[%d], key=%d, value=%d\n", __func__,
+		key_input, gf_key->key, gf_key->value);
 
-        if ((GF_KEY_POWER == gf_key->key || GF_KEY_CAMERA == gf_key->key)
-                && (gf_key->value == 1)) {
-        input_report_key(gf_dev->input, key_input, 1);
-        input_sync(gf_dev->input);
-        input_report_key(gf_dev->input, key_input, 0);
-        input_sync(gf_dev->input);
-        }
+	if ((GF_KEY_POWER == gf_key->key || GF_KEY_CAMERA == gf_key->key) &&
+	    (gf_key->value == 1)) {
+		input_report_key(gf_dev->input, key_input, 1);
+		input_sync(gf_dev->input);
+		input_report_key(gf_dev->input, key_input, 0);
+		input_sync(gf_dev->input);
+	}
 
-        if (GF_KEY_HOME == gf_key->key) {
-        input_report_key(gf_dev->input, key_input, gf_key->value);
-        input_sync(gf_dev->input);
-        }
+	if (GF_KEY_HOME == gf_key->key) {
+		input_report_key(gf_dev->input, key_input, gf_key->value);
+		input_sync(gf_dev->input);
+	}
+}
+
+static long gf_do_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct gf_dev *gf_dev = &gf;
+	struct gf_key gf_key;
+#if defined(SUPPORT_NAV_EVENT)
+	gf_nav_event_t nav_event = GF_NAV_NONE;
+#endif
+	int retval = 0;
+	u8 netlink_route = NETLINK_TEST;
+	struct gf_ioc_chip_info info;
+
+	if (_IOC_TYPE(cmd) != GF_IOC_MAGIC)
+		return -ENODEV;
+
+	if (_IOC_DIR(cmd) & _IOC_READ)
+		retval = !access_ok(VERIFY_WRITE, (void __user *)arg,
+				    _IOC_SIZE(cmd));
+	else if (_IOC_DIR(cmd) & _IOC_WRITE)
+		retval = !access_ok(VERIFY_READ, (void __user *)arg,
+				    _IOC_SIZE(cmd));
+	if (retval)
+		return -EFAULT;
+
+	if (gf_dev->device_available == 0) {
+		if ((cmd == GF_IOC_ENABLE_POWER) ||
+		    (cmd == GF_IOC_DISABLE_POWER)) {
+			pr_info("power cmd\n");
+		} else {
+			pr_info("Sensor is power off currently. \n");
+			return -ENODEV;
+		}
+	}
+
+	switch (cmd) {
+	case GF_IOC_INIT:
+		pr_debug("%s GF_IOC_INIT\n", __func__);
+		if (copy_to_user((void __user *)arg, (void *)&netlink_route,
+				 sizeof(u8))) {
+			retval = -EFAULT;
+			break;
+		}
+		break;
+	case GF_IOC_EXIT:
+		pr_debug("%s GF_IOC_EXIT\n", __func__);
+		break;
+	case GF_IOC_DISABLE_IRQ:
+		pr_debug("%s GF_IOC_DISABEL_IRQ\n", __func__);
+		gf_disable_irq(gf_dev);
+		break;
+	case GF_IOC_ENABLE_IRQ:
+		pr_debug("%s GF_IOC_ENABLE_IRQ\n", __func__);
+		gf_enable_irq(gf_dev);
+		break;
+	case GF_IOC_RESET:
+		pr_info("%s GF_IOC_RESET. \n", __func__);
+		gf_hw_reset(gf_dev, 3);
+		break;
+	case GF_IOC_INPUT_KEY_EVENT:
+		if (copy_from_user(&gf_key, (struct gf_key *)arg,
+				   sizeof(struct gf_key))) {
+			pr_info("Failed to copy input key event from user to kernel\n");
+			retval = -EFAULT;
+			break;
+		}
+
+		gf_kernel_key_input(gf_dev, &gf_key);
+		break;
+#if defined(SUPPORT_NAV_EVENT)
+	case GF_IOC_NAV_EVENT:
+		pr_debug("%s GF_IOC_NAV_EVENT\n", __func__);
+		if (copy_from_user(&nav_event, (gf_nav_event_t *)arg,
+				   sizeof(gf_nav_event_t))) {
+			pr_info("Failed to copy nav event from user to kernel\n");
+			retval = -EFAULT;
+			break;
+		}
+
+		nav_event_input(gf_dev, nav_event);
+		break;
+#endif
+
+	case GF_IOC_ENABLE_SPI_CLK:
+	case GF_IOC_DISABLE_SPI_CLK:
+		/* The secure world owns SPI on R11s. */
+		break;
+	case GF_IOC_ENABLE_POWER:
+		return gf_power_on(gf_dev);
+	case GF_IOC_DISABLE_POWER:
+		return gf_power_off(gf_dev);
+	case GF_IOC_ENTER_SLEEP_MODE:
+		pr_debug("%s GF_IOC_ENTER_SLEEP_MODE\n", __func__);
+		break;
+	case GF_IOC_GET_FW_INFO:
+		pr_debug("%s GF_IOC_GET_FW_INFO\n", __func__);
+		break;
+
+	case GF_IOC_REMOVE:
+		/* Release the shared IRQ only when the last HAL file closes. */
+		break;
+	case GF_IOC_CHIP_INFO:
+		pr_debug("%s GF_IOC_CHIP_INFO\n", __func__);
+		if (copy_from_user(&info, (struct gf_ioc_chip_info *)arg,
+				   sizeof(struct gf_ioc_chip_info))) {
+			retval = -EFAULT;
+			break;
+		}
+		pr_info("vendor_id : 0x%x\n", info.vendor_id);
+		pr_info("mode : 0x%x\n", info.mode);
+		pr_info("operation: 0x%x\n", info.operation);
+		break;
+	case GF_IOC_WAKELOCK_TIMEOUT_ENABLE:
+		pr_debug("%s GF_IOC_WAKELOCK_TIMEOUT_ENABLE\n", __func__);
+		wake_lock_timeout(&gf_cmd_wakelock,
+				  msecs_to_jiffies(SENDCMD_WAKELOCK_HOLD_TIME));
+		break;
+	case GF_IOC_WAKELOCK_TIMEOUT_DISABLE:
+		pr_debug("%s GF_IOC_WAKELOCK_TIMEOUT_DISABLE\n", __func__);
+		wake_unlock(&gf_cmd_wakelock);
+		break;
+	default:
+		pr_warn("unsupport cmd:0x%x\n", cmd);
+		break;
+	}
+
+	return retval;
 }
 
 static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-        struct gf_dev *gf_dev = &gf;
-        struct gf_key gf_key;
-#if defined(SUPPORT_NAV_EVENT)
-        gf_nav_event_t nav_event = GF_NAV_NONE;
-#endif
-        int retval = 0;
-        u8 netlink_route = NETLINK_TEST;
-        struct gf_ioc_chip_info info;
+	long ret;
 
-        if (_IOC_TYPE(cmd) != GF_IOC_MAGIC)
-                return -ENODEV;
-
-        if (_IOC_DIR(cmd) & _IOC_READ)
-                retval = !access_ok(VERIFY_WRITE, (void __user *)arg, _IOC_SIZE(cmd));
-        else if (_IOC_DIR(cmd) & _IOC_WRITE)
-                retval = !access_ok(VERIFY_READ, (void __user *)arg, _IOC_SIZE(cmd));
-        if (retval)
-                return -EFAULT;
-
-        if (gf_dev->device_available == 0) {
-                if ((cmd == GF_IOC_ENABLE_POWER) || (cmd == GF_IOC_DISABLE_POWER)) {
-                pr_info("power cmd\n");
-        } else {
-            pr_info("Sensor is power off currently. \n");
-            return -ENODEV;
-        }
-    }
-
-    switch (cmd) {
-        case GF_IOC_INIT:
-            pr_debug("%s GF_IOC_INIT\n", __func__);
-            if (copy_to_user((void __user *)arg, (void *)&netlink_route, sizeof(u8))) {
-                retval = -EFAULT;
-                break;
-            }
-            break;
-        case GF_IOC_EXIT:
-            pr_debug("%s GF_IOC_EXIT\n", __func__);
-            break;
-        case GF_IOC_DISABLE_IRQ:
-            pr_debug("%s GF_IOC_DISABEL_IRQ\n", __func__);
-            gf_disable_irq(gf_dev);
-            break;
-        case GF_IOC_ENABLE_IRQ:
-            pr_debug("%s GF_IOC_ENABLE_IRQ\n", __func__);
-            gf_enable_irq(gf_dev);
-            break;
-        case GF_IOC_RESET:
-            pr_info("%s GF_IOC_RESET. \n", __func__);
-            gf_hw_reset(gf_dev, 3);
-            break;
-        case GF_IOC_INPUT_KEY_EVENT:
-            if (copy_from_user(&gf_key, (struct gf_key *)arg, sizeof(struct gf_key))) {
-                pr_info("Failed to copy input key event from user to kernel\n");
-                retval = -EFAULT;
-                break;
-            }
-
-            gf_kernel_key_input(gf_dev, &gf_key);
-            break;
-#if defined(SUPPORT_NAV_EVENT)
-        case GF_IOC_NAV_EVENT:
-            pr_debug("%s GF_IOC_NAV_EVENT\n", __func__);
-            if (copy_from_user(&nav_event, (gf_nav_event_t *)arg, sizeof(gf_nav_event_t))) {
-                pr_info("Failed to copy nav event from user to kernel\n");
-                retval = -EFAULT;
-                break;
-            }
-
-            nav_event_input(gf_dev, nav_event);
-            break;
-#endif
-
-        case GF_IOC_ENABLE_SPI_CLK:
-            pr_debug("%s GF_IOC_ENABLE_SPI_CLK\n", __func__);
-#ifdef AP_CONTROL_CLK
-            gfspi_ioctl_clk_enable(gf_dev);
-#else
-            pr_debug("Doesn't support control clock.\n");
-#endif
-            break;
-        case GF_IOC_DISABLE_SPI_CLK:
-            pr_debug("%s GF_IOC_DISABLE_SPI_CLK\n", __func__);
-#ifdef AP_CONTROL_CLK
-            gfspi_ioctl_clk_disable(gf_dev);
-#else
-            pr_debug("Doesn't support control clock\n");
-#endif
-            break;
-        case GF_IOC_ENABLE_POWER:
-            pr_debug("%s GF_IOC_ENABLE_POWER\n", __func__);
-            if (gf_dev->device_available == 1)
-                pr_info("Sensor has already powered-on.\n");
-            else
-                gf_power_on(gf_dev);
-            gf_dev->device_available = 1;
-            break;
-        case GF_IOC_DISABLE_POWER:
-            pr_debug("%s GF_IOC_DISABLE_POWER\n", __func__);
-            if (gf_dev->device_available == 0)
-                pr_info("Sensor has already powered-off.\n");
-            else
-                gf_power_off(gf_dev);
-            gf_dev->device_available = 0;
-            break;
-        case GF_IOC_ENTER_SLEEP_MODE:
-            pr_debug("%s GF_IOC_ENTER_SLEEP_MODE\n", __func__);
-            break;
-        case GF_IOC_GET_FW_INFO:
-            pr_debug("%s GF_IOC_GET_FW_INFO\n", __func__);
-            break;
-
-        case GF_IOC_REMOVE:
-            irq_cleanup(gf_dev);
-            gf_cleanup(gf_dev);
-            pr_debug("%s GF_IOC_REMOVE\n", __func__);
-            break;
-
-        case GF_IOC_CHIP_INFO:
-            pr_debug("%s GF_IOC_CHIP_INFO\n", __func__);
-            if (copy_from_user(&info, (struct gf_ioc_chip_info *)arg, sizeof(struct gf_ioc_chip_info))) {
-                retval = -EFAULT;
-                break;
-            }
-            pr_info("vendor_id : 0x%x\n", info.vendor_id);
-            pr_info("mode : 0x%x\n", info.mode);
-            pr_info("operation: 0x%x\n", info.operation);
-            break;
-        case GF_IOC_WAKELOCK_TIMEOUT_ENABLE:
-            pr_debug("%s GF_IOC_WAKELOCK_TIMEOUT_ENABLE\n", __func__);
-            wake_lock_timeout(&gf_cmd_wakelock, msecs_to_jiffies(SENDCMD_WAKELOCK_HOLD_TIME));
-            break;
-        case GF_IOC_WAKELOCK_TIMEOUT_DISABLE:
-            pr_debug("%s GF_IOC_WAKELOCK_TIMEOUT_DISABLE\n", __func__);
-            wake_unlock(&gf_cmd_wakelock);
-            break;
-        default:
-            pr_warn("unsupport cmd:0x%x\n", cmd);
-            break;
-    }
-
-    return retval;
+	mutex_lock(&device_list_lock);
+	ret = list_empty(&device_list) ? -ENODEV : gf_do_ioctl(filp, cmd, arg);
+	mutex_unlock(&device_list_lock);
+	return ret;
 }
 
 #ifdef CONFIG_COMPAT
-static long gf_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+static long gf_compat_ioctl(struct file *filp, unsigned int cmd,
+			    unsigned long arg)
 {
-    return gf_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
+	return gf_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
 }
 #endif /*CONFIG_COMPAT*/
-
 
 static int gf_open(struct inode *inode, struct file *filp)
 {
-    struct gf_dev *gf_dev = &gf;
-    int status = -ENXIO;
+	struct gf_dev *dev;
+	int ret = -ENXIO;
 
-    mutex_lock(&device_list_lock);
-
-    list_for_each_entry(gf_dev, &device_list, device_entry) {
-        if (gf_dev->devt == inode->i_rdev) {
-            pr_info("Found\n");
-            status = 0;
-            break;
-        }
-    }
-
-    if (status == 0) {
-        if (status == 0) {
-            gf_dev->users++;
-            filp->private_data = gf_dev;
-            nonseekable_open(inode, filp);
-            pr_info("Succeed to open device. irq = %d\n",
-                    gf_dev->irq);
-            if (gf_dev->users == 1) {
-                status = gf_parse_dts(gf_dev);
-                if (status)
-                    goto err_parse_dt;
-
-                status = irq_setup(gf_dev);
-                if (status)
-                    goto err_irq;
-            }
-        }
-    } else {
-        pr_info("No device for minor %d\n", iminor(inode));
-    }
-    mutex_unlock(&device_list_lock);
-
-    return status;
-err_irq:
-    gf_cleanup(gf_dev);
-err_parse_dt:
-    return status;
+	mutex_lock(&device_list_lock);
+	list_for_each_entry(dev, &device_list, device_entry) {
+		if (dev->devt != inode->i_rdev)
+			continue;
+		if (!dev->users) {
+			ret = irq_setup(dev);
+			if (ret)
+				break;
+		}
+		dev->users++;
+		filp->private_data = dev;
+		ret = nonseekable_open(inode, filp);
+		break;
+	}
+	mutex_unlock(&device_list_lock);
+	return ret;
 }
-
-#ifdef GF_FASYNC
-static int gf_fasync(int fd, struct file *filp, int mode)
-{
-    struct gf_dev *gf_dev = filp->private_data;
-    int ret;
-
-    ret = fasync_helper(fd, filp, mode, &gf_dev->async);
-    pr_info("ret = %d\n", ret);
-    return ret;
-}
-#endif
 
 static int gf_release(struct inode *inode, struct file *filp)
 {
-    struct gf_dev *gf_dev = &gf;
-    int status = 0;
+	struct gf_dev *dev = filp->private_data;
 
-    mutex_lock(&device_list_lock);
-    gf_dev = filp->private_data;
-    filp->private_data = NULL;
-
-    /*last close?? */
-    gf_dev->users--;
-    if (!gf_dev->users) {
-        irq_cleanup(gf_dev);
-        gf_cleanup(gf_dev);
-        /*power off the sensor*/
-        gf_dev->device_available = 0;
-    }
-    mutex_unlock(&device_list_lock);
-    return status;
+	mutex_lock(&device_list_lock);
+	if (!--dev->users && !list_empty(&dev->device_entry)) {
+		irq_cleanup(dev);
+		gpio_set_value_cansleep(dev->reset_gpio, 0);
+		/* The HAL can exit without issuing GF_IOC_DISABLE_POWER. */
+		if (gf_power_off(dev))
+			dev_err(&dev->spi->dev, "Power off failed on close\n");
+	}
+	mutex_unlock(&device_list_lock);
+	return 0;
 }
 
 static const struct file_operations gf_fops = {
-    .owner = THIS_MODULE,
-    /* REVISIT switch to aio primitives, so that userspace
+	.owner = THIS_MODULE,
+	/* REVISIT switch to aio primitives, so that userspace
      * gets more complete API coverage.  It'll simplify things
      * too, except for the locking.
      */
-    .unlocked_ioctl = gf_ioctl,
+	.unlocked_ioctl = gf_ioctl,
 #ifdef CONFIG_COMPAT
-    .compat_ioctl = gf_compat_ioctl,
+	.compat_ioctl = gf_compat_ioctl,
 #endif /*CONFIG_COMPAT*/
-    .open = gf_open,
-    .release = gf_release,
+	.open = gf_open,
+	.release = gf_release,
 #ifdef GF_FASYNC
-    .fasync = gf_fasync,
+	.fasync = gf_fasync,
 #endif
 };
 
 static int goodix_fb_state_chg_callback(struct notifier_block *nb,
-        unsigned long val, void *data)
+					unsigned long val, void *data)
 {
-    struct gf_dev *gf_dev;
-    struct fb_event *evdata = data;
-    unsigned int blank;
-    char msg = 0;
+	struct gf_dev *gf_dev;
+	struct fb_event *evdata = data;
+	unsigned int blank;
+	char msg = 0;
 
-    if (val != FB_EARLY_EVENT_BLANK)
-        return 0;
-    pr_info("[info] %s go to the goodix_fb_state_chg_callback value = %d\n",
-            __func__, (int)val);
-    gf_dev = container_of(nb, struct gf_dev, notifier);
-    if (evdata && evdata->data && val == FB_EARLY_EVENT_BLANK && gf_dev) {
-        blank = *(int *)(evdata->data);
-        switch (blank) {
-            case FB_BLANK_POWERDOWN:
-                if (gf_dev->device_available == 1) {
-                    gf_dev->fb_black = 1;
+	if (val != FB_EARLY_EVENT_BLANK)
+		return 0;
+	pr_info("[info] %s go to the goodix_fb_state_chg_callback value = %d\n",
+		__func__, (int)val);
+	gf_dev = container_of(nb, struct gf_dev, notifier);
+	if (evdata && evdata->data && val == FB_EARLY_EVENT_BLANK && gf_dev) {
+		blank = *(int *)(evdata->data);
+		switch (blank) {
+		case FB_BLANK_POWERDOWN:
+			if (READ_ONCE(gf_dev->device_available)) {
+				gf_dev->fb_black = 1;
 #if defined(GF_NETLINK_ENABLE)
-                    msg = GF_NET_EVENT_FB_BLACK;
-                    sendnlmsg(&msg);
-#elif defined (GF_FASYNC)
-                    if (gf_dev->async) {
-                        kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
-                    }
+				msg = GF_NET_EVENT_FB_BLACK;
+				sendnlmsg(&msg);
+#elif defined(GF_FASYNC)
+				if (gf_dev->async) {
+					kill_fasync(&gf_dev->async, SIGIO,
+						    POLL_IN);
+				}
 #endif
-                }
-                break;
-            case FB_BLANK_UNBLANK:
-                if (gf_dev->device_available == 1) {
-                    gf_dev->fb_black = 0;
+			}
+			break;
+		case FB_BLANK_UNBLANK:
+			if (READ_ONCE(gf_dev->device_available)) {
+				gf_dev->fb_black = 0;
 #if defined(GF_NETLINK_ENABLE)
-                    msg = GF_NET_EVENT_FB_UNBLACK;
-                    sendnlmsg(&msg);
-#elif defined (GF_FASYNC)
-                    if (gf_dev->async) {
-                        kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
-                    }
+				msg = GF_NET_EVENT_FB_UNBLACK;
+				sendnlmsg(&msg);
+#elif defined(GF_FASYNC)
+				if (gf_dev->async) {
+					kill_fasync(&gf_dev->async, SIGIO,
+						    POLL_IN);
+				}
 #endif
-                }
-                break;
-            default:
-                pr_info("%s defalut\n", __func__);
-                break;
-        }
-    }
-    return NOTIFY_OK;
+			}
+			break;
+		default:
+			pr_info("%s defalut\n", __func__);
+			break;
+		}
+	}
+	return NOTIFY_OK;
 }
 
 static struct notifier_block goodix_noti_block = {
-    .notifier_call = goodix_fb_state_chg_callback,
+	.notifier_call = goodix_fb_state_chg_callback,
 };
 
 static struct class *gf_class;
-#if defined(USE_SPI_BUS)
-static int gf_probe(struct spi_device *spi)
-#elif defined(USE_PLATFORM_BUS)
+
 static int gf_probe(struct platform_device *pdev)
-#endif
 {
-    struct gf_dev *gf_dev = &gf;
-    int status = -EINVAL;
-    unsigned long minor;
-    int i;
-    /* Initialize the driver data */
-    INIT_LIST_HEAD(&gf_dev->device_entry);
-#if defined(USE_SPI_BUS)
-    gf_dev->spi = spi;
-#elif defined(USE_PLATFORM_BUS)
-    gf_dev->spi = pdev;
-#endif
-    gf_dev->irq_gpio = -EINVAL;
-    gf_dev->reset_gpio = -EINVAL;
-    gf_dev->pwr_gpio = -EINVAL;
-    gf_dev->device_available = 0;
-    gf_dev->fb_black = 0;
+	struct gf_dev *dev = &gf;
+	struct device *chardev;
+	int type = get_fpsensor_type();
+	int i, ret;
 
-    if((FP_GOODIX_3268 != get_fpsensor_type())
-		&& (FP_GOODIX_5288 != get_fpsensor_type())
-		&& (FP_GOODIX_5228 != get_fpsensor_type())
-		&& (FP_GOODIX_OPTICAL_95 != get_fpsensor_type())){
-        pr_err("%s, found not goodix sensor\n", __func__);
-        status = -EINVAL;
-        goto error_hw;
-    }
+	if (type < 0)
+		return type;
+	if (type != FP_GOODIX_3268 && type != FP_GOODIX_5288)
+		return -ENODEV;
 
-    /* If we can allocate a minor number, hook up this device.
-     * Reusing minors is fine so long as udev or mdev is working.
-     */
-    mutex_lock(&device_list_lock);
-    minor = find_first_zero_bit(minors, N_SPI_MINORS);
-    if (minor < N_SPI_MINORS) {
-        struct device *dev;
+	mutex_lock(&device_list_lock);
+	if (dev->users || !list_empty(&device_list)) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+	dev->spi = pdev;
+	dev->device_available = false;
+	dev->fb_black = 0;
+	ret = gf_parse_dts(dev);
+	if (ret)
+		goto unlock;
 
-        gf_dev->devt = MKDEV(SPIDEV_MAJOR, minor);
-        dev = device_create(gf_class, &gf_dev->spi->dev, gf_dev->devt,
-                gf_dev, GF_DEV_NAME);
-        status = IS_ERR(dev) ? PTR_ERR(dev) : 0;
-    } else {
-        dev_dbg(&gf_dev->spi->dev, "no minor number available!\n");
-        status = -ENODEV;
-        mutex_unlock(&device_list_lock);
-        goto error_hw;
-    }
+	dev->input = devm_input_allocate_device(&pdev->dev);
+	if (!dev->input) {
+		ret = -ENOMEM;
+		goto unlock;
+	}
+	for (i = 0; i < ARRAY_SIZE(maps); i++)
+		input_set_capability(dev->input, maps[i].type, maps[i].code);
 
-    if (status == 0) {
-        set_bit(minor, minors);
-        list_add(&gf_dev->device_entry, &device_list);
-    } else {
-        gf_dev->devt = 0;
-    }
-    mutex_unlock(&device_list_lock);
+	dev->input->name = GF_INPUT_NAME;
+	ret = input_register_device(dev->input);
+	if (ret)
+		goto unlock;
 
-    if (status == 0) {
-        /*input device subsystem */
-        gf_dev->input = input_allocate_device();
-        if (gf_dev->input == NULL) {
-            pr_err("%s, failed to allocate input device\n", __func__);
-            status = -ENOMEM;
-            goto error_dev;
-        }
-        for (i = 0; i < ARRAY_SIZE(maps); i++)
-            input_set_capability(gf_dev->input, maps[i].type, maps[i].code);
+	dev->notifier = goodix_noti_block;
+	ret = fb_register_client(&dev->notifier);
+	if (ret)
+		goto unlock;
 
-        gf_dev->input->name = GF_INPUT_NAME;
-        status = input_register_device(gf_dev->input);
-        if (status) {
-            pr_err("failed to register input device\n");
-            goto error_input;
-        }
-    }
-#ifdef AP_CONTROL_CLK
-    pr_info("Get the clk resource.\n");
-    /* Enable spi clock */
-    if (gfspi_ioctl_clk_init(gf_dev))
-        goto gfspi_probe_clk_init_failed:
-
-            if (gfspi_ioctl_clk_enable(gf_dev))
-                goto gfspi_probe_clk_enable_failed;
-
-    spi_clock_set(gf_dev, 1000000);
-#endif
-
-    gf_dev->notifier = goodix_noti_block;
-    fb_register_client(&gf_dev->notifier);
-
-    wake_lock_init(&fp_wakelock, WAKE_LOCK_SUSPEND, "fp_wakelock");
-    wake_lock_init(&gf_cmd_wakelock, WAKE_LOCK_SUSPEND, "gf_cmd_wakelock");
-	pr_err(" register goodix_fp_ok\n");
-
-    pr_info("version V%d.%d.%02d\n", VER_MAJOR, VER_MINOR, PATCH_LEVEL);
-
-    return status;
-
-#ifdef AP_CONTROL_CLK
-gfspi_probe_clk_enable_failed:
-    gfspi_ioctl_clk_uninit(gf_dev);
-gfspi_probe_clk_init_failed:
-#endif
-
-error_input:
-    if (gf_dev->input != NULL)
-        input_free_device(gf_dev->input);
-error_dev:
-    if (gf_dev->devt != 0) {
-        pr_info("Err: status = %d\n", status);
-        mutex_lock(&device_list_lock);
-        list_del(&gf_dev->device_entry);
-        device_destroy(gf_class, gf_dev->devt);
-        clear_bit(MINOR(gf_dev->devt), minors);
-        mutex_unlock(&device_list_lock);
-    }
-error_hw:
-    gf_dev->device_available = 0;
-
-    return status;
+	wake_lock_init(&fp_wakelock, WAKE_LOCK_SUSPEND, "fp_wakelock");
+	wake_lock_init(&gf_cmd_wakelock, WAKE_LOCK_SUSPEND, "gf_cmd_wakelock");
+	dev->devt = MKDEV(gf_major, 0);
+	chardev = device_create(gf_class, &pdev->dev, dev->devt, dev,
+				GF_DEV_NAME);
+	if (IS_ERR(chardev)) {
+		ret = PTR_ERR(chardev);
+		wake_lock_destroy(&gf_cmd_wakelock);
+		wake_lock_destroy(&fp_wakelock);
+		fb_unregister_client(&dev->notifier);
+		goto unlock;
+	}
+	list_add(&dev->device_entry, &device_list);
+unlock:
+	mutex_unlock(&device_list_lock);
+	return ret;
 }
 
-#if defined(USE_SPI_BUS)
-static int gf_remove(struct spi_device *spi)
-#elif defined(USE_PLATFORM_BUS)
 static int gf_remove(struct platform_device *pdev)
-#endif
 {
-    struct gf_dev *gf_dev = &gf;
-    wake_lock_destroy(&fp_wakelock);
-    wake_lock_destroy(&gf_cmd_wakelock);
+	struct gf_dev *dev = &gf;
 
-    fb_unregister_client(&gf_dev->notifier);
-    if (gf_dev->input)
-        input_unregister_device(gf_dev->input);
-    input_free_device(gf_dev->input);
-
-    /* prevent new opens */
-    mutex_lock(&device_list_lock);
-    list_del(&gf_dev->device_entry);
-    device_destroy(gf_class, gf_dev->devt);
-    clear_bit(MINOR(gf_dev->devt), minors);
-    mutex_unlock(&device_list_lock);
-
-    return 0;
+	mutex_lock(&device_list_lock);
+	list_del_init(&dev->device_entry);
+	device_destroy(gf_class, dev->devt);
+	fb_unregister_client(&dev->notifier);
+	if (dev->users)
+		irq_cleanup(dev);
+	if (gf_power_off(dev))
+		dev_err(&pdev->dev, "Cannot disable sensor supply\n");
+	wake_lock_destroy(&gf_cmd_wakelock);
+	wake_lock_destroy(&fp_wakelock);
+	mutex_unlock(&device_list_lock);
+	return 0;
 }
 
-static struct of_device_id gx_match_table[] = {
-    { .compatible = GF_SPIDEV_NAME },
-    {},
+static const struct of_device_id gx_match_table[] = {
+	{ .compatible = GF_SPIDEV_NAME },
+	{},
 };
 
-#if defined(USE_SPI_BUS)
-static struct spi_driver gf_driver = {
-#elif defined(USE_PLATFORM_BUS)
-    static struct platform_driver gf_driver = {
-#endif
-        .driver = {
-            .name = GF_DEV_NAME,
-            .owner = THIS_MODULE,
-            .of_match_table = gx_match_table,
-        },
-        .probe = gf_probe,
-        .remove = gf_remove,
-    };
+static struct platform_driver gf_driver = {
+	.driver = {
+		.name = GF_DEV_NAME,
+		.of_match_table = gx_match_table,
+	},
+	.probe = gf_probe,
+	.remove = gf_remove,
+};
 
-    static int __init gf_init(void)
-    {
-        int status;
-        /* Claim our 256 reserved device numbers.  Then register a class
-         * that will key udev/mdev to add/remove /dev nodes.  Last, register
-         * the driver which manages those device numbers.
-         */
+static int __init gf_init(void)
+{
+	int ret;
 
-        BUILD_BUG_ON(N_SPI_MINORS > 256);
-        status = register_chrdev(SPIDEV_MAJOR, CHRD_DRIVER_NAME, &gf_fops);
-        if (status < 0) {
-            pr_warn("Failed to register char device!\n");
-            return status;
-        }
-        SPIDEV_MAJOR = status;
-        gf_class = class_create(THIS_MODULE, CLASS_NAME);
-        if (IS_ERR(gf_class)) {
-            unregister_chrdev(SPIDEV_MAJOR, gf_driver.driver.name);
-            pr_warn("Failed to create class.\n");
-            return PTR_ERR(gf_class);
-        }
-#if defined(USE_PLATFORM_BUS)
-        status = platform_driver_register(&gf_driver);
-#elif defined(USE_SPI_BUS)
-        status = spi_register_driver(&gf_driver);
-#endif
-        if (status < 0) {
-            class_destroy(gf_class);
-            unregister_chrdev(SPIDEV_MAJOR, gf_driver.driver.name);
-            pr_warn("Failed to register SPI driver.\n");
-        }
+	ret = register_chrdev(0, CHRD_DRIVER_NAME, &gf_fops);
+	if (ret < 0)
+		return ret;
+	gf_major = ret;
 
-#ifdef GF_NETLINK_ENABLE
-        netlink_init();
-#endif
-        pr_info("status = 0x%x\n", status);
-        return 0;
-    }
-    module_init(gf_init);
+	gf_class = class_create(THIS_MODULE, CLASS_NAME);
+	if (IS_ERR(gf_class)) {
+		ret = PTR_ERR(gf_class);
+		goto unregister_chrdev;
+	}
 
-    static void __exit gf_exit(void)
-    {
-#ifdef GF_NETLINK_ENABLE
-        netlink_exit();
-#endif
-#if defined(USE_PLATFORM_BUS)
-        platform_driver_unregister(&gf_driver);
-#elif defined(USE_SPI_BUS)
-        spi_unregister_driver(&gf_driver);
-#endif
-        class_destroy(gf_class);
-        unregister_chrdev(SPIDEV_MAJOR, gf_driver.driver.name);
-    }
-    module_exit(gf_exit);
+	ret = netlink_init();
+	if (ret)
+		goto destroy_class;
 
-    MODULE_AUTHOR("Jiangtao Yi, <yijiangtao@goodix.com>");
-    MODULE_AUTHOR("Jandy Gou, <gouqingsong@goodix.com>");
-    MODULE_DESCRIPTION("goodix fingerprint sensor device driver");
-    MODULE_LICENSE("GPL");
+	ret = platform_driver_register(&gf_driver);
+	if (!ret)
+		return 0;
+
+	netlink_exit();
+destroy_class:
+	class_destroy(gf_class);
+unregister_chrdev:
+	unregister_chrdev(gf_major, CHRD_DRIVER_NAME);
+	return ret;
+}
+late_initcall(gf_init);
+
+static void __exit gf_exit(void)
+{
+	platform_driver_unregister(&gf_driver);
+	netlink_exit();
+	class_destroy(gf_class);
+	unregister_chrdev(gf_major, CHRD_DRIVER_NAME);
+}
+module_exit(gf_exit);
+
+MODULE_AUTHOR("Jiangtao Yi, <yijiangtao@goodix.com>");
+MODULE_AUTHOR("Jandy Gou, <gouqingsong@goodix.com>");
+MODULE_DESCRIPTION("goodix fingerprint sensor device driver");
+MODULE_LICENSE("GPL");
