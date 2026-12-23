@@ -482,33 +482,10 @@ static int synaptics_glove_mode_enable(struct chip_data_s3320 *chip_info, bool e
 
 static int synaptics_enable_black_gesture(struct chip_data_s3320 *chip_info, bool enable)
 {
-    int ret;
-    unsigned char report_gesture_ctrl_buf[3];
-    struct touchpanel_data *ts = i2c_get_clientdata(chip_info->client);
-    unsigned char wakeup_gesture_enable_buf;
-
-    TPD_INFO("%s, enable = %d\n", __func__, enable);
-    ret = touch_i2c_write_byte(chip_info->client, 0xff, 0x0);
-    if (ret < 0) {
-        TPD_INFO("%s: select page failed ret = %d\n", __func__, ret);
-        return -1;
-    }
-    touch_i2c_read_block(chip_info->client, chip_info->reg_info.F12_2D_CTRL20, 3, &(report_gesture_ctrl_buf[0x0]));
-    if (enable) {
-        report_gesture_ctrl_buf[2] |= 0x02 ;
-        ret = touch_i2c_write_byte(chip_info->client, chip_info->reg_info.F01_RMI_CTRL02, 0x3);         //set doze interval to 30ms
-    } else  {
-        report_gesture_ctrl_buf[2] &= 0xfd ;
-        ret = touch_i2c_write_byte(chip_info->client, chip_info->reg_info.F01_RMI_CTRL02, 0x1);         //set doze interval to 10ms
-    }
-
-    touch_i2c_write_block(chip_info->client, chip_info->reg_info.F12_2D_CTRL20, 3, &(report_gesture_ctrl_buf[0x0]));
-    /* Keep the full ColorOS mask when the proc client requests gestures. */
-    wakeup_gesture_enable_buf = (ts->double_tap && !ts->legacy_gesture) ?
-                                ENABLE_DTAP : 0xef;
-    touch_i2c_write_byte(chip_info->client, chip_info->reg_info.F12_2D_CTRL27, wakeup_gesture_enable_buf);
-
-    return 0;
+	return synaptics_set_gesture(chip_info->client, enable,
+				     chip_info->reg_info.F12_2D_CTRL20,
+				     chip_info->reg_info.F12_2D_CTRL27,
+				     chip_info->reg_info.F01_RMI_CTRL02);
 }
 
 static int synaptics_enable_edge_limit(struct chip_data_s3320 *chip_info, bool enable)

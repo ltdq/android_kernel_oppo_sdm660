@@ -29,12 +29,6 @@
 #endif
 
 /*********PART2:Define Area**********************/
-#define ENABLE_UNICODE  0x40
-#define ENABLE_VEE      0x20
-#define ENABLE_CIRCLE   0x08
-#define ENABLE_SWIPE    0x02
-#define ENABLE_DTAP     0x01
-
 #define UNICODE_DETECT  0x0b
 #define VEE_DETECT      0x0a
 #define CIRCLE_DETECT   0x08

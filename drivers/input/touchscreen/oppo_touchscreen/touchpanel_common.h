@@ -536,7 +536,7 @@ struct touchpanel_data {
     uint32_t irq_flags_cover;                           /*cover irq setting flag*/
 
     struct kobject *gesture_kobj;
-    bool double_tap;
+    u32 gesture_mask;                                  /* BIT(DouTap) and bits UpVee..Wgestrue */
     u8 legacy_gesture;                                  /* ColorOS: 0 off, 1 on, 2 proximity blocked */
     int gesture_enable;                                 /*control state of black gesture*/
 #if GESTURE_RATE_MODE

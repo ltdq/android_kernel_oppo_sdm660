@@ -36,6 +36,62 @@
 
 /*******Part1:Call Back Function implement*******/
 
+#define ENABLE_UNICODE  0x40
+#define ENABLE_VEE      0x20
+#define ENABLE_CIRCLE   0x08
+#define ENABLE_SWIPE    0x02
+#define ENABLE_DTAP     0x01
+
+/* F12 groups gestures by shape. Filter the individual IDs at report time. */
+static u8 synaptics_gesture_mask(struct touchpanel_data *ts)
+{
+	u32 mask = ts->gesture_mask;
+	u8 ctrl = 0;
+
+	if (ts->legacy_gesture == 1 || ts->gesture_test.flag)
+		return 0xef;
+	if (mask & BIT(DouTap))
+		ctrl |= ENABLE_DTAP;
+	if (mask & GENMASK(RightVee, UpVee))
+		ctrl |= ENABLE_VEE;
+	if (mask & BIT(Circle))
+		ctrl |= ENABLE_CIRCLE;
+	if (mask & GENMASK(Down2UpSwip, DouSwip))
+		ctrl |= ENABLE_SWIPE;
+	if (mask & (BIT(Mgestrue) | BIT(Wgestrue)))
+		ctrl |= ENABLE_UNICODE;
+	return ctrl;
+}
+
+int synaptics_set_gesture(struct i2c_client *client, bool enable,
+			  u8 ctrl20, u8 ctrl27, u8 doze)
+{
+	struct touchpanel_data *ts = i2c_get_clientdata(client);
+	u8 report[3];
+	int ret;
+
+	ret = touch_i2c_write_byte(client, 0xff, 0);
+	if (ret < 0)
+		return ret;
+	ret = touch_i2c_read_block(client, ctrl20, sizeof(report), report);
+	if (ret < 0)
+		return ret;
+	if (enable)
+		report[2] |= BIT(1);
+	else
+		report[2] &= ~BIT(1);
+
+	/* Use the stock 30 ms doze interval for gestures, 10 ms otherwise. */
+	ret = touch_i2c_write_byte(client, doze, enable ? 3 : 1);
+	if (ret < 0)
+		return ret;
+	ret = touch_i2c_write_block(client, ctrl20, sizeof(report), report);
+	if (ret < 0)
+		return ret;
+	return touch_i2c_write_byte(client, ctrl27,
+				    enable ? synaptics_gesture_mask(ts) : 0);
+}
+
 /* F12 returns one eight-byte record per slot up to the highest active slot. */
 int synaptics_read_f12(struct i2c_client *client, u8 attention, u8 data,
 		       struct point_info *points, int max_num)

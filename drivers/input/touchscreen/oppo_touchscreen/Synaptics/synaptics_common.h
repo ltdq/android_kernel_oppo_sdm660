@@ -30,6 +30,8 @@
 #include <soc/oppo/device_info.h>
 
 /*********PART2:Define Area**********************/
+int synaptics_set_gesture(struct i2c_client *client, bool enable,
+			  u8 ctrl20, u8 ctrl27, u8 doze);
 int synaptics_read_f12(struct i2c_client *client, u8 attention, u8 data,
 		       struct point_info *points, int max_num);
 
