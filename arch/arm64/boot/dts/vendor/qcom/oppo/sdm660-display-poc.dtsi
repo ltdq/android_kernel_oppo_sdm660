@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&mdss_dsi0 {
+	pinctrl-names = "mdss_default", "mdss_sleep";
+	pinctrl-0 = <&mdss_dsi_active &mdss_te_active
+			&mdss_exits_active &mdss_err_active
+			&mdss_poc_1p8_active>;
+	pinctrl-1 = <&mdss_dsi_suspend &mdss_te_suspend
+			&mdss_exits_suspend &mdss_err_suspend
+			&mdss_poc_1p8_suspend>;
+};

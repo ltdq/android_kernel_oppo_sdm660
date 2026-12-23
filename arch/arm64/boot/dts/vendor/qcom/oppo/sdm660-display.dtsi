@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "panels/dsi-panel-oppo16051samsung_s6e3fa3_1080p_cmd.dtsi"
+#include "panels/dsi-panel-oppo16103jdi_r63452_1080p_cmd.dtsi"
+#include "panels/dsi-panel-oppo16118samsung_s6e3fa3_1080p_cmd.dtsi"
+
+&mdss_mdp {
+	qcom,mdss-pref-prim-intf = "dsi";
+};
+
+&mdss_dsi {
+	hw-config = "single_dsi";
+};
+
+&mdss_dsi0 {
+	qcom,platform-reset-gpio = <&tlmm 53 0>;
+	qcom,platform-te-gpio = <&tlmm 59 0>;
+	qcom,dsi-pref-prim-pan = <&dsi_rm67195_amoled_fhd_cmd>;
+	pinctrl-names = "mdss_default", "mdss_sleep";
+	pinctrl-0 = <&mdss_dsi_active &mdss_te_active
+			&mdss_exits_active &mdss_err_active>;
+	pinctrl-1 = <&mdss_dsi_suspend &mdss_te_suspend
+			&mdss_exits_suspend &mdss_err_suspend>;
+	oledb-supply = <&pm660a_oledb>;
+	lab-supply = <&lab_regulator>;
+	ibb-supply = <&ibb_regulator>;
+
+	vddio-supply = <&pm660l_l6>;
+	oled-vdda-supply = <&pm660_l14>;
+};
+
+&mdss_dsi1 {
+	status = "disabled";
+	oledb-supply = <&pm660a_oledb>;
+	lab-supply = <&lab_regulator>;
+	ibb-supply = <&ibb_regulator>;
+};
+
+&dsi_rm67195_amoled_fhd_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_amoled>;
+};
+
+&dsi_oppo16051samsung_s6e3fa3_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_amoled>;
+};
+
+&dsi_oppo16103jdi_r63452_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_161xx>;
+};
+
+&dsi_oppo16118samsung_s6e3fa3_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_161xx>;
+};
+
+&dsi_oppo17011samsung_sofeg01_s_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_amoled>;
+};
+
+&dsi_oppo17021samsung_sofeg01_s_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_amoled>;
+};
+
+&soc {
+	oppo_dsi_panel_pwr_supply_amoled: oppo_dsi_panel_pwr_supply_amoled {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		qcom,panel-supply-entry@0 {
+			reg = <0>;
+			qcom,supply-name = "wqhd-vddio";
+			qcom,supply-min-voltage = <1800000>;
+			qcom,supply-max-voltage = <1800000>;
+			qcom,supply-enable-load = <32000>;
+			qcom,supply-disable-load = <80>;
+		};
+
+		qcom,panel-supply-entry@1 {
+			reg = <1>;
+			qcom,supply-name = "vdda-3p3";
+			qcom,supply-min-voltage = <3000000>;
+			qcom,supply-max-voltage = <3000000>;
+			qcom,supply-enable-load = <13200>;
+			qcom,supply-disable-load = <80>;
+		};
+	};
+
+	oppo_dsi_panel_pwr_supply_161xx: oppo_dsi_panel_pwr_supply_161xx {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		qcom,panel-supply-entry@0 {
+			reg = <0>;
+			qcom,supply-name = "vddio";
+			qcom,supply-min-voltage = <3100000>;
+			qcom,supply-max-voltage = <3100000>;
+			qcom,supply-enable-load = <62000>;
+			qcom,supply-disable-load = <80>;
+		};
+
+		qcom,panel-supply-entry@1 {
+			reg = <1>;
+			qcom,supply-name = "oled-vdda";
+			qcom,supply-min-voltage = <1800000>;
+			qcom,supply-max-voltage = <1800000>;
+			qcom,supply-enable-load = <62000>;
+			qcom,supply-disable-load = <0>;
+		};
+	};
+};
+
+&tlmm {
+	mdss_exits_active: mdss_exits_active {
+		mux { pins = "gpio73"; function = "gpio"; };
+		config {
+			pins = "gpio73";
+			drive-strength = <2>;
+			bias-disable;
+			input-enable;
+		};
+	};
+	mdss_exits_suspend: mdss_exits_suspend {
+		mux { pins = "gpio73"; function = "gpio"; };
+		config {
+			pins = "gpio73";
+			drive-strength = <2>;
+			bias-pull-down;
+			input-enable;
+		};
+	};
+	mdss_err_active: mdss_err_active {
+		mux { pins = "gpio56"; function = "gpio"; };
+		config {
+			pins = "gpio56";
+			drive-strength = <2>;
+			bias-pull-down;
+			input-enable;
+		};
+	};
+	mdss_err_suspend: mdss_err_suspend {
+		mux { pins = "gpio56"; function = "gpio"; };
+		config {
+			pins = "gpio56";
+			drive-strength = <2>;
+			bias-pull-down;
+			input-enable;
+		};
+	};
+	mdss_poc_1p8_active: mdss_poc_1p8_active {
+		mux { pins = "gpio63"; function = "gpio"; };
+		config {
+			pins = "gpio63";
+			drive-strength = <2>;
+			bias-pull-up;
+			output-high;
+		};
+	};
+	mdss_poc_1p8_suspend: mdss_poc_1p8_suspend {
+		mux { pins = "gpio63"; function = "gpio"; };
+		config {
+			pins = "gpio63";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+};

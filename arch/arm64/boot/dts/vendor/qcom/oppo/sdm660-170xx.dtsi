@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "panels/dsi-panel-oppo17011samsung_sofeg01_1080p_cmd.dtsi"
+#include "panels/dsi-panel-oppo17021samsung_sofeg01_1080p_cmd.dtsi"
+#include "sdm660-display.dtsi"
+
+#include "sdm660-display-poc.dtsi"
+
+&tlmm {
+	goodix_fp {
+		gpio_goodix_irq_default: gpio_goodix_irq_default {
+			mux { pins = "gpio72"; function = "gpio"; };
+			config { pins = "gpio72"; drive-strength = <2>; bias-disable; input-enable; };
+		};
+	};
+};
+
+&soc {
+	goodix_fp {
+		compatible = "goodix,goodix_fp";
+		interrupt-parent = <&tlmm>;
+		interrupts = <72 0>;
+		goodix,gpio_irq = <&tlmm 72 0x1>;
+		goodix,gpio_reset = <&tlmm 20 0x0>;
+		ldo5-supply = <&pm660l_l5>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_goodix_irq_default>;
+	};
+
+};
+
+&vooc_mcu {
+	qcom,vooc-low-temp = <120>;
+	qcom,vooc-fw-type = <4>;
+};
