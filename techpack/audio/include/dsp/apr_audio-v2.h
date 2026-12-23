@@ -11484,6 +11484,25 @@ union afe_spkr_prot_config {
 	struct afe_sp_v4_param_vi_channel_map_cfg v4_ch_map_cfg;
 } __packed;
 
+#ifdef CONFIG_SND_SOC_OPPO_MAX98927
+#include <dsp/max98927-dsm.h>
+
+#define AFE_MODULE_DSM_TX		0x10001068
+#define AFE_MODULE_DSM_RX		0x10001062
+#define AFE_PARAM_ID_CALIB		0x10001065
+#define AFE_PARAM_ID_DSM_CFG		0x10001066
+#define AFE_PARAM_ID_DSM_INFO		0x10001067
+
+/* ADSP DSM endpoints used by the OPPO 4.4 calibration protocol. */
+#define DSM_RX_PORT_ID			AFE_PORT_ID_QUATERNARY_MI2S_RX
+#define DSM_TX_PORT_ID			AFE_PORT_ID_QUATERNARY_MI2S_TX
+
+struct afe_dsm_get_resp {
+	u32 status;
+	struct param_hdr_v3 pdata;
+	u32 param[DSM_CFG_WORDS];
+};
+#endif
 
 /* SRS TRUMEDIA start */
 /* topology */

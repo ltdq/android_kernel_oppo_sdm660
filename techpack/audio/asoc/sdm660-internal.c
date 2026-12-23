@@ -2229,6 +2229,24 @@ static struct snd_soc_dai_link msm_int_wsa_dai[] = {
 	},
 };
 
+static struct snd_soc_dai_link maxim_fe_dai[] = {
+	{
+		.name = "Secondary MI2S_TX Hostless",
+		.stream_name = "Secondary MI2S_TX Hostless",
+		.cpu_dai_name = "SEC_MI2S_TX_HOSTLESS",
+		.platform_name = "msm-pcm-hostless",
+		.dynamic = 1,
+		.dpcm_capture = 1,
+		.trigger = {SND_SOC_DPCM_TRIGGER_POST,
+			SND_SOC_DPCM_TRIGGER_POST},
+		.no_host_mode = SND_SOC_DAI_LINK_NO_HOST,
+		.ignore_suspend = 1,
+		.ignore_pmdown_time = 1,
+		.codec_dai_name = "snd-soc-dummy-dai",
+		.codec_name = "snd-soc-dummy",
+	},
+};
+
 static struct snd_soc_dai_link msm_int_compress_capture_dai[] = {
 	{/* hw:x,41 */
 		.name = "Compress9",
@@ -2640,6 +2658,20 @@ static struct snd_soc_dai_link msm_int_be_dai[] = {
 	},
 };
 
+static int maxim_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+				    struct snd_pcm_hw_params *params)
+{
+	struct snd_interval *rate = hw_param_interval(params,
+					SNDRV_PCM_HW_PARAM_RATE);
+	struct snd_interval *channels = hw_param_interval(params,
+					SNDRV_PCM_HW_PARAM_CHANNELS);
+
+	rate->min = rate->max = SAMPLING_RATE_48KHZ;
+	channels->min = channels->max = 2;
+
+	return 0;
+}
+
 static struct snd_soc_dai_link msm_mi2s_be_dai_links[] = {
 	{
 		.name = LPASS_BE_PRI_MI2S_RX,
@@ -3033,6 +3065,7 @@ static struct snd_soc_dai_link ext_disp_be_dai_link[] = {
 static struct snd_soc_dai_link msm_int_dai_links[
 ARRAY_SIZE(msm_int_dai) +
 ARRAY_SIZE(msm_int_wsa_dai) +
+ARRAY_SIZE(maxim_fe_dai) +
 ARRAY_SIZE(msm_int_compress_capture_dai) +
 ARRAY_SIZE(msm_int_be_dai) +
 ARRAY_SIZE(msm_mi2s_be_dai_links) +
@@ -3096,7 +3129,7 @@ static void msm_int_dt_parse_cap_info(struct platform_device *pdev,
 
 /* Change only the codec on this card's copy of the MI2S links. */
 static void msm_int_configure_mi2s(struct device_node *np,
-				   struct snd_soc_dai_link *links)
+				   struct snd_soc_dai_link *links, bool maxim)
 {
 	bool akm = of_property_match_string(np, "oppo,headphone-pa", "akm") >= 0;
 	bool nxp = of_property_match_string(np, "oppo,speaker-pa", "nxp") >= 0;
@@ -3112,6 +3145,13 @@ static void msm_int_configure_mi2s(struct device_node *np,
 		} else if (nxp && link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_RX) {
 			link->codec_name = "tfa98xx.6-0036";
 			link->codec_dai_name = "tfa98xx-aif-6-36";
+		} else if (maxim &&
+			   (link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_RX ||
+			    link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_TX)) {
+			link->codec_name = "max98927.6-003a";
+			link->codec_dai_name = "max98927-aif1";
+			if (link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_TX)
+				link->be_hw_params_fixup = maxim_be_hw_params_fixup;
 		}
 	}
 }
@@ -3121,6 +3161,8 @@ static struct snd_soc_card *msm_int_populate_sndcard_dailinks(
 {
 	struct snd_soc_card *card = &sdm660_card;
 	struct snd_soc_dai_link *dailink;
+	bool maxim = of_property_match_string(dev->of_node, "oppo,speaker-pa",
+					      "maxim") >= 0;
 	int len1;
 
 	card->name = dev_name(dev);
@@ -3134,6 +3176,10 @@ static struct snd_soc_card *msm_int_populate_sndcard_dailinks(
 		       sizeof(msm_int_wsa_dai));
 		len1 += ARRAY_SIZE(msm_int_wsa_dai);
 	}
+	if (maxim) {
+		memcpy(dailink + len1, maxim_fe_dai, sizeof(maxim_fe_dai));
+		len1 += ARRAY_SIZE(maxim_fe_dai);
+	}
 	memcpy(dailink + len1, msm_int_compress_capture_dai,
 		sizeof(msm_int_compress_capture_dai));
 	len1 += ARRAY_SIZE(msm_int_compress_capture_dai);
@@ -3146,7 +3192,7 @@ static struct snd_soc_card *msm_int_populate_sndcard_dailinks(
 		memcpy(dailink + len1,
 		       msm_mi2s_be_dai_links,
 		       sizeof(msm_mi2s_be_dai_links));
-		msm_int_configure_mi2s(dev->of_node, dailink + len1);
+		msm_int_configure_mi2s(dev->of_node, dailink + len1, maxim);
 		len1 += ARRAY_SIZE(msm_mi2s_be_dai_links);
 	}
 	if (of_property_read_bool(dev->of_node,

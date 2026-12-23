@@ -20,6 +20,10 @@
 #include <linux/of_gpio.h>
 #include <sound/tlv.h>
 #include <linux/debugfs.h>
+#include <linux/fs.h>
+#include <linux/miscdevice.h>
+#include <linux/uaccess.h>
+#include <dsp/max98927-dsm.h>
 #include "max98927.h"
 
 #define SPECIAL_CODE (0xCACACACA)
@@ -27,15 +31,6 @@
 #define USE_DSM_MISC_DEV 1
 
 #ifdef USE_DSM_MISC_DEV
-extern int afe_dsm_rx_set_params(uint8_t *payload, int size);
-extern int afe_dsm_rx_get_params(uint8_t *payload, int size);
-extern int afe_dsm_set_calib(uint8_t* payload);
-extern int afe_dsm_pre_calib(uint8_t* payload);
-extern int afe_dsm_post_calib(uint8_t* payload);
-extern int afe_dsm_get_calib(uint8_t* payload);
-extern int afe_dsm_get_average_calib(uint8_t* payload);
-extern int afe_dsm_ramp_dn_cfg(uint8_t *payload, int delay_in_ms);
-extern int afe_dsm_get_libary_info(uint32_t* payload, int size);
 static DEFINE_MUTEX(dsm_lock);
 #endif
 
@@ -266,11 +261,6 @@ static bool max98927_volatile_register(struct device *dev, unsigned int reg)
 }
 
 #ifdef USE_DSM_MISC_DEV
-#define PKG_HEADER (48)
-#define PAYLOAD_COUNT (110)
-
-static uint32_t gParam[PKG_HEADER+PAYLOAD_COUNT];
-
 static int maxdsm_open(struct inode *inode, struct file *filep)
 {
 	return 0;
@@ -283,21 +273,27 @@ static ssize_t maxdsm_read(struct file *filep, char __user *buf,
 		size_t count, loff_t *ppos)
 {
 	int rc;
-	uint8_t *payload = (uint8_t *)&gParam[PKG_HEADER];
+	u8 payload[DSM_CFG_WORDS * sizeof(u32)];
 
-	if (count > sizeof(uint32_t)*PAYLOAD_COUNT)
-		count = sizeof(uint32_t)*PAYLOAD_COUNT;
+	if (count > sizeof(payload))
+		count = sizeof(payload);
 
 	mutex_lock(&dsm_lock);
-	rc = afe_dsm_rx_get_params(payload, sizeof(uint32_t)*PAYLOAD_COUNT);
+	rc = afe_dsm_rx_get_params(payload, sizeof(payload));
 	if (rc != 0) {
 		pr_err("%s: afe_dsm_rx_get_params failed - %d\n", __func__, rc);
+		goto exit;
 	}
 
 	rc = copy_to_user(buf, payload, count);
 	if (rc != 0) {
 		pr_err("%s: copy_to_user failed - %d\n", __func__, rc);
+		rc = -EFAULT;
+		goto exit;
 	}
+	rc = count;
+
+exit:
 	mutex_unlock(&dsm_lock);
 
 	return rc;
@@ -307,19 +303,22 @@ static ssize_t maxdsm_write(struct file *filep, const char __user *buf,
 		size_t count, loff_t *ppos)
 {
 	int rc;
-	uint8_t *payload = (uint8_t *)&gParam[PKG_HEADER];
+	u8 payload[DSM_CFG_WORDS * sizeof(u32)];
 
-	if (count > sizeof(uint32_t)*PAYLOAD_COUNT)
-		count = sizeof(uint32_t)*PAYLOAD_COUNT;
+	if (count > sizeof(payload))
+		count = sizeof(payload);
 
 	mutex_lock(&dsm_lock);
 	rc = copy_from_user(payload, buf, count);
 	if (rc != 0) {
 		pr_err("%s: copy_from_user failed - %d\n", __func__, rc);
+		rc = -EFAULT;
 		goto exit;
 	}
 
-	afe_dsm_rx_set_params(payload, count);
+	rc = afe_dsm_rx_set_params(payload, count);
+	if (!rc)
+		rc = count;
 exit:
 	mutex_unlock(&dsm_lock);
 
@@ -343,6 +342,11 @@ static struct miscdevice dsm_ctrl_miscdev = {
 	.name =		"dsm_ctrl_dev",
 	.fops =		&dsm_ctrl_fops
 };
+
+static void max98927_misc_deregister(void *data)
+{
+	misc_deregister(data);
+}
 #endif
 
 #ifdef CONFIG_DEBUG_FS
@@ -355,21 +359,21 @@ static struct miscdevice dsm_ctrl_miscdev = {
 #define RDC_MIN  (241833636)  //1.801801 * (1<<27), 1.801801 * MULTIPLE = 6 ohm
 #define RDC_MAX  (403056239)  //3.003003 * (1<<27), 3.003003 * MULTIPLE = 10 ohm
 
-static int max989xx_calib_get(uint32_t* calib_value)
+static int max989xx_calib_get(u32 *calib_value)
 {
-	struct file *pfile = NULL;
-	mm_segment_t old_fs;
+	struct file *pfile;
+	ssize_t ret;
 	int found = 0;
 	loff_t pos = 0;
 
 	*calib_value = 0;
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
 
 	pfile = filp_open(CALIBRATE_FILE, O_RDONLY, 0);
-	if (!IS_ERR_OR_NULL(pfile)) {
-		found = 1;
-		vfs_read(pfile, (char *)calib_value, sizeof(uint32_t), &pos);
+	if (!IS_ERR(pfile)) {
+		ret = kernel_read(pfile, calib_value, sizeof(*calib_value), &pos);
+		found = ret == sizeof(*calib_value);
+		if (!found)
+			*calib_value = 0;
 		pr_info("%s get calib_value %d  \n", __func__, *calib_value);
 		filp_close(pfile, NULL);
 	} else {
@@ -377,26 +381,24 @@ static int max989xx_calib_get(uint32_t* calib_value)
 		found = 0;
 	}
 
-	set_fs(old_fs);
-
 	return found;
 }
 
-static int max989xx_calib_get_r(uint32_t* calib_value)
+static int max989xx_calib_get_r(u32 *calib_value)
 {
-	struct file *pfile = NULL;
-	mm_segment_t old_fs;
+	struct file *pfile;
+	ssize_t ret;
 	int found = 0;
 	loff_t pos = 0;
 
 	*calib_value = 0;
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
 
 	pfile = filp_open(CALIBRATE_FILE_R, O_RDONLY, 0);
-	if (!IS_ERR_OR_NULL(pfile)) {
-		found = 1;
-		vfs_read(pfile, (char *)calib_value, sizeof(uint32_t), &pos);
+	if (!IS_ERR(pfile)) {
+		ret = kernel_read(pfile, calib_value, sizeof(*calib_value), &pos);
+		found = ret == sizeof(*calib_value);
+		if (!found)
+			*calib_value = 0;
 		pr_info("%s get calib_value %d  \n", __func__, *calib_value);
 		filp_close(pfile, NULL);
 	} else {
@@ -404,57 +406,47 @@ static int max989xx_calib_get_r(uint32_t* calib_value)
 		found = 0;
 	}
 
-	set_fs(old_fs);
-
 	return found;
 }
 
-static int max989xx_calib_save(uint32_t calib_value)
+static int max989xx_calib_save(u32 calib_value)
 {
-	struct file *pfile = NULL;
-	mm_segment_t old_fs;
-	int ret = 0;
+	struct file *pfile;
+	ssize_t ret;
 	loff_t pos = 0;
 
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
-
-	pfile = filp_open(CALIBRATE_FILE, O_RDWR | O_CREAT, 0666);
+	pfile = filp_open(CALIBRATE_FILE, O_RDWR | O_CREAT, 0600);
 	if (!IS_ERR(pfile)) {
 		pr_info("%s: save calib_value=%d \n", __func__, calib_value);
-		vfs_write(pfile, (char *)&calib_value, sizeof(uint32_t), &pos);
+		ret = kernel_write(pfile, &calib_value, sizeof(calib_value), &pos);
 		filp_close(pfile, NULL);
+		if (ret >= 0)
+			ret = ret == sizeof(calib_value) ? 0 : -EIO;
 	} else {
 		pr_info("%s: %s open failed! \n", __func__, CALIBRATE_FILE);
-		ret = -1;
+		ret = PTR_ERR(pfile);
 	}
-
-	set_fs(old_fs);
 
 	return ret;
 }
 
-static int max989xx_calib_save_right(uint32_t calib_value)
+static int max989xx_calib_save_right(u32 calib_value)
 {
-	struct file *pfile = NULL;
-	mm_segment_t old_fs;
-	int ret = 0;
+	struct file *pfile;
+	ssize_t ret;
 	loff_t pos = 0;
 
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
-
-	pfile = filp_open(CALIBRATE_FILE_R, O_RDWR | O_CREAT, 0666);
+	pfile = filp_open(CALIBRATE_FILE_R, O_RDWR | O_CREAT, 0600);
 	if (!IS_ERR(pfile)) {
 		pr_info("%s: save calib_value=%d \n", __func__, calib_value);
-		vfs_write(pfile, (char *)&calib_value, sizeof(uint32_t), &pos);
+		ret = kernel_write(pfile, &calib_value, sizeof(calib_value), &pos);
 		filp_close(pfile, NULL);
+		if (ret >= 0)
+			ret = ret == sizeof(calib_value) ? 0 : -EIO;
 	} else {
 		pr_info("%s: %s open failed! \n", __func__, CALIBRATE_FILE_R);
-		ret = -1;
+		ret = PTR_ERR(pfile);
 	}
-
-	set_fs(old_fs);
 
 	return ret;
 }
@@ -475,7 +467,7 @@ static ssize_t max989xx_dbgfs_calibrate_read(struct file *file,
 {
 	struct i2c_client *i2c = file->private_data;
 	struct max98927_priv *max989xx = i2c_get_clientdata(i2c);
-	uint32_t *payload = (uint32_t *)&gParam[PKG_HEADER];
+	u32 payload[DSM_CALIB_WORDS];
 	int ret = 0;
 	uint32_t impedance_l, impedance_r;
 	char *str;
@@ -483,7 +475,8 @@ static ssize_t max989xx_dbgfs_calibrate_read(struct file *file,
 	pr_info("%s: enter... \n", __func__);
 	mutex_lock(&dsm_lock);
 	ret = afe_dsm_pre_calib((uint8_t* )payload);
-	ret |= afe_dsm_get_calib((uint8_t* )payload);
+	if (!ret)
+		ret = afe_dsm_get_calib((u8 *)payload);
 	if (ret == 0) {
 		impedance_l = *payload;
 		impedance_r = *(payload+1);
@@ -534,12 +527,17 @@ static ssize_t max989xx_dbgfs_impedance_read(struct file *file,
 {
 	struct i2c_client *i2c = file->private_data;
 	struct max98927_priv *max989xx = i2c_get_clientdata(i2c);
-	uint32_t *payload = (uint32_t *)&gParam[PKG_HEADER];
+	u32 payload[DSM_CALIB_WORDS];
 	int ret = 0;
 	uint32_t impedance = 0, impedance_r = 0;
 	char *str;
 
-	afe_dsm_get_calib((uint8_t *)payload);
+	mutex_lock(&dsm_lock);
+	ret = afe_dsm_get_calib((u8 *)payload);
+	mutex_unlock(&dsm_lock);
+	if (ret)
+		return ret;
+
 	impedance = *payload;
 	if (!rdc_check_valid(impedance)) {
 		pr_info("%s failed to read impedance. \n", __func__);
@@ -575,51 +573,23 @@ exit:
 	return ret;
 }
 
-struct dsm_info_t {
-	int32_t averageTemp[2];
-	int32_t	bits_per_sample;
-	int32_t	sampling_rate;
-	int32_t	Q_factor;
-	int32_t	working_mode;
-	int32_t	enable_flag;
-	int32_t	num_channels;
- 	int32_t maxTempQ19[2]; //Q19, in Hz, valid floating-point range = [0, 4194304)
-	int32_t minTempQ19[2]; //Q19, in Hz, valid floating-point range = [0, 4194304)
-	int32_t maxFcQ9[2]; //Q9, in Hz, valid floating-point range = [0, 4194304)
-	int32_t minFcQ9[2]; //Q9, in Hz, valid floating-point range = [0, 4194304)
-	int32_t maxRdcQ27[2]; //Q27, valid floating-point range = [0, 16)
-	int32_t minRdcQ27[2]; //Q27
-};
-
 static ssize_t max989xx_dbgfs_info_read(struct file *file,
 					char __user *user_buf, size_t count,
 					loff_t *ppos)
 {
-	//struct i2c_client *i2c = file->private_data;
-	//struct max98927_priv *max989xx = i2c_get_clientdata(i2c);
-	uint32_t *payload = (uint32_t *)&gParam[PKG_HEADER];
-	int ret = 0;
-	struct dsm_info_t* pInfo;
-	char *str;
+	s32 payload[DSM_INFO_WORDS];
+	char str[32];
+	int ret;
 
-	afe_dsm_get_libary_info(payload, 100);
-	pInfo = (struct dsm_info_t* ) payload;
+	mutex_lock(&dsm_lock);
+	ret = afe_dsm_get_library_info((u8 *)payload);
+	mutex_unlock(&dsm_lock);
+	if (ret)
+		return ret;
 
-	str = kmalloc(PAGE_SIZE, GFP_KERNEL);
-	if (!str) {
-		pr_info("%s failed to kmalloc \n", __func__);
-		ret = -ENOMEM;
-		goto exit;
-	}
-
-	pr_info("%s: [average temp] = %d \n", __func__, pInfo->averageTemp[0]);
-	ret = snprintf(str, PAGE_SIZE, "%d\n", pInfo->averageTemp[0]);
-	ret = simple_read_from_buffer(user_buf, count, ppos, str, ret);
-	kfree(str);
-
-exit:
-
-	return ret;
+	/* The first word contains the average temperature of channel 0. */
+	ret = scnprintf(str, sizeof(str), "%d\n", payload[0]);
+	return simple_read_from_buffer(user_buf, count, ppos, str, ret);
 }
 
 static ssize_t max989xx_dbgfs_f0_read(struct file *file,
@@ -628,12 +598,17 @@ static ssize_t max989xx_dbgfs_f0_read(struct file *file,
 {
 	//struct i2c_client *i2c = file->private_data;
 	//struct max98927_priv *max989xx = i2c_get_clientdata(i2c);
-	uint32_t *payload = (uint32_t *)&gParam[PKG_HEADER];
+	u32 payload[DSM_CALIB_WORDS];
 	int ret = 0;
 	uint32_t f0 = 0;
 	char *str;
 
-	afe_dsm_get_calib((uint8_t *)payload);
+	mutex_lock(&dsm_lock);
+	ret = afe_dsm_get_calib((u8 *)payload);
+	mutex_unlock(&dsm_lock);
+	if (ret)
+		return ret;
+
 	f0 = *(payload+2);
 	if (!rdc_check_valid(f0)) {
 		pr_info("%s failed to read f0. \n", __func__);
@@ -658,19 +633,23 @@ exit:
 	return ret;
 }
 
-
 static ssize_t max989xx_dbgfs_temperature_read(struct file *file,
 					char __user *user_buf, size_t count,
 					loff_t *ppos)
 {
 	//struct i2c_client *i2c = file->private_data;
 	//struct max98927_priv *max989xx = i2c_get_clientdata(i2c);
-	uint32_t *payload = (uint32_t *)&gParam[PKG_HEADER];
+	u32 payload[DSM_CALIB_WORDS];
 	int ret = 0;
 	uint32_t coiltemp = 0;
 	char *str;
 
-	afe_dsm_get_calib((uint8_t *)payload);
+	mutex_lock(&dsm_lock);
+	ret = afe_dsm_get_calib((u8 *)payload);
+	mutex_unlock(&dsm_lock);
+	if (ret)
+		return ret;
+
 	coiltemp = *(payload + 4);
 	pr_info("%s: [coiltemp] = %d \n", __func__, coiltemp);
 
@@ -726,15 +705,15 @@ static void max989xx_debug_init(struct max98927_priv *max989xx, struct i2c_clien
 
 	scnprintf(name, MAX_CONTROL_NAME, "%s", i2c->name);
 	max989xx->dbg_dir = debugfs_create_dir(name, NULL);
-	debugfs_create_file("calibrate", S_IRUGO|S_IWUGO, max989xx->dbg_dir,
+	debugfs_create_file("calibrate", 0400, max989xx->dbg_dir,
 						i2c, &max989xx_dbgfs_calibrate_fops);
-	debugfs_create_file("impedance", S_IRUGO|S_IWUGO, max989xx->dbg_dir,
+	debugfs_create_file("impedance", 0400, max989xx->dbg_dir,
 						i2c, &max989xx_dbgfs_impedance_fops);
-	debugfs_create_file("f0detect", S_IRUGO|S_IWUGO, max989xx->dbg_dir,
+	debugfs_create_file("f0detect", 0400, max989xx->dbg_dir,
 						i2c, &max989xx_dbgfs_f0_fops);
-	debugfs_create_file("temperature", S_IRUGO|S_IWUGO, max989xx->dbg_dir,
+	debugfs_create_file("temperature", 0400, max989xx->dbg_dir,
 						i2c, &max989xx_dbgfs_temperature_fops);
-	debugfs_create_file("infomation", S_IRUGO|S_IWUGO, max989xx->dbg_dir,
+	debugfs_create_file("infomation", 0400, max989xx->dbg_dir,
 						i2c, &max989xx_dbgfs_info_fops);
 }
 
@@ -782,8 +761,8 @@ void max98927_wrap_update_bits(struct max98927_priv *max98927,
 static int max98927_reg_get_w(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	struct soc_mixer_control *mc =
 		(struct soc_mixer_control *)kcontrol->private_value;
 	int reg = mc->reg;
@@ -808,8 +787,8 @@ static int max98927_reg_get_w(struct snd_kcontrol *kcontrol,
 static int max98927_reg_put_w(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	struct soc_mixer_control *mc =
 		(struct soc_mixer_control *)kcontrol->private_value;
 	int reg = mc->reg;
@@ -833,8 +812,8 @@ static int max98927_reg_get(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol, unsigned int reg,
 		unsigned int mask, unsigned int shift)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	int data;
 
 	max98927_wrapper_read(max98927, 0, reg, &data);
@@ -847,8 +826,8 @@ static int max98927_reg_put(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol, unsigned int reg,
 		unsigned int mask, unsigned int shift)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 
 	unsigned int sel = ucontrol->value.integer.value[0];
 	max98927_wrap_update_bits(max98927, reg, mask, sel << shift);
@@ -860,8 +839,8 @@ static int max98927_reg_put(struct snd_kcontrol *kcontrol,
 static int max98927_dai_set_fmt(struct snd_soc_dai *codec_dai,
 		unsigned int fmt)
 {
-	struct snd_soc_codec *codec = codec_dai->codec;
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = codec_dai->component;
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 
 	pr_info("%s: fmt 0x%08X\n", __func__, fmt);
 	switch (fmt & SND_SOC_DAIFMT_MASTER_MASK) {
@@ -978,8 +957,8 @@ static int max98927_dai_hw_params(struct snd_pcm_substream *substream,
 		struct snd_pcm_hw_params *params,
 		struct snd_soc_dai *dai)
 {
-	struct snd_soc_codec *codec = dai->codec;
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = dai->component;
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	int sampling_rate = 0;
 
 	switch (snd_pcm_format_width(params_format(params))) {
@@ -1057,7 +1036,7 @@ static int max98927_dai_hw_params(struct snd_pcm_substream *substream,
 		max98927_wrap_update_bits(max98927, MAX98927_PCM_Sample_rate_setup_2,
 				MAX98927_PCM_Sample_rate_setup_2_IVADC_SR_Mask, (sampling_rate-3));
 	} else {
- 		max98927_wrap_update_bits(max98927, MAX98927_PCM_Sample_rate_setup_2,
+		max98927_wrap_update_bits(max98927, MAX98927_PCM_Sample_rate_setup_2,
 				MAX98927_PCM_Sample_rate_setup_2_IVADC_SR_Mask, sampling_rate);
 	}
 
@@ -1074,8 +1053,8 @@ err:
 static int max98927_dai_set_sysclk(struct snd_soc_dai *dai,
 		int clk_id, unsigned int freq, int dir)
 {
-	struct snd_soc_codec *codec = dai->codec;
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = dai->component;
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	pr_info("%s: clk_id %d, freq %d, dir %d\n", __func__, clk_id, freq, dir);
 
 	max98927->sysclk = freq;
@@ -1085,9 +1064,9 @@ static int max98927_dai_set_sysclk(struct snd_soc_dai *dai,
 static int max98927_stream_mute(struct snd_soc_dai *codec_dai,
 		int mute, int stream)
 {
-	struct snd_soc_codec *codec = codec_dai->codec;
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
-	uint32_t* payload = (uint32_t *)&gParam[PKG_HEADER];
+	struct snd_soc_component *codec = codec_dai->component;
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
+	u32 payload[8] = {};
 	#ifdef CONFIG_DEBUG_FS
 	int rc = 0;
 	uint32_t impedance = 0;
@@ -1103,7 +1082,9 @@ static int max98927_stream_mute(struct snd_soc_dai *codec_dai,
 	if (stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		if (mute) {
 			if (max98927->path_status) {
+				mutex_lock(&dsm_lock);
 				afe_dsm_ramp_dn_cfg((uint8_t*)payload, 25);
+				mutex_unlock(&dsm_lock);
 			}
 			pr_info("%s ------ disable max98927 playback \n", __func__);
 			max98927_wrap_update_bits(max98927, MAX98927_Global_Enable, 1, 0);
@@ -1181,9 +1162,8 @@ static int max98927_feedforward_event(struct snd_soc_dapm_widget *w,
 				int event)
 {
 	u32  ret = 0;
-	//struct snd_soc_codec *codec = w->codec;
-	struct snd_soc_codec *codec = snd_soc_dapm_to_codec(w->dapm);
-	struct max98927_priv  *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_dapm_to_component(w->dapm);
+	struct max98927_priv  *max98927 = snd_soc_component_get_drvdata(codec);
 
 	if (!max98927) {
 		pr_err("%s------priv data null pointer\n", __func__);
@@ -1211,9 +1191,8 @@ static int max98927_feedback_event(struct snd_soc_dapm_widget *w,
 				int event)
 {
 	u32  ret = 0;
-	//struct snd_soc_codec *codec = w->codec;
-	struct snd_soc_codec *codec = snd_soc_dapm_to_codec(w->dapm);
-	struct max98927_priv  *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_dapm_to_component(w->dapm);
+	struct max98927_priv  *max98927 = snd_soc_component_get_drvdata(codec);
 
 	if (!max98927) {
 		pr_err("%s------priv data null pointer\n", __func__);
@@ -1242,7 +1221,7 @@ static const struct snd_soc_dapm_widget max98927_dapm_widgets[] = {
 			max98927_feedforward_event,
 			SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
 			SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
- 	SND_SOC_DAPM_ADC_E("ADCs", "HiFi Capture", SND_SOC_NOPM, 0, 0,
+	SND_SOC_DAPM_ADC_E("ADCs", "HiFi Capture", SND_SOC_NOPM, 0, 0,
 			max98927_feedback_event,
 			SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
 			SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
@@ -1256,8 +1235,8 @@ static DECLARE_TLV_DB_SCALE(max98927_digital_tlv, -1600, 25, 0);
 static int max98927_spk_gain_get(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 
 	ucontrol->value.integer.value[0] = max98927->spk_gain;
 	pr_info("max98927_spk_gain_get: spk_gain setting returned %d\n",
@@ -1269,8 +1248,8 @@ static int max98927_spk_gain_get(struct snd_kcontrol *kcontrol,
 static int max98927_spk_gain_put(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	unsigned int sel = ucontrol->value.integer.value[0];
 	pr_info("max98927_spk_gain_put: %d\n",sel);
 
@@ -1285,8 +1264,8 @@ static int max98927_spk_gain_put(struct snd_kcontrol *kcontrol,
 static int max98927_digital_gain_get(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 
 	ucontrol->value.integer.value[0] = max98927->digital_gain;
 	pr_info("%s: spk_gain setting returned %d\n", __func__,
@@ -1297,8 +1276,8 @@ static int max98927_digital_gain_get(struct snd_kcontrol *kcontrol,
 static int max98927_digital_gain_put(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	unsigned int sel = ucontrol->value.integer.value[0];
 	pr_info("max98927_digital_gain_put: %d\n",sel);
 
@@ -1376,8 +1355,8 @@ static int max98927_mono_out_put(struct snd_kcontrol *kcontrol,
 static int max98927_mono_out_get_l(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	int data = 0;
 
 	if (i2c_states & MAX98927_CH0) {
@@ -1394,8 +1373,8 @@ static int max98927_mono_out_get_l(struct snd_kcontrol *kcontrol,
 static int max98927_mono_out_put_l(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	unsigned int sel = ucontrol->value.integer.value[0];
 
 	if (i2c_states & MAX98927_CH0) {
@@ -1413,8 +1392,8 @@ static int max98927_mono_out_put_l(struct snd_kcontrol *kcontrol,
 static int max98927_mono_out_get_r(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	int data = 0;
 
 	if (i2c_states & MAX98927_CH1) {
@@ -1430,8 +1409,8 @@ static int max98927_mono_out_get_r(struct snd_kcontrol *kcontrol,
 static int max98927_mono_out_put_r(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	unsigned int sel = ucontrol->value.integer.value[0];
 	if (i2c_states & MAX98927_CH1) {
 		regmap_update_bits(max98927->regmap[MAX98927R], MAX98927_PCM_to_speaker_monomix_A,
@@ -1448,8 +1427,8 @@ static int max98927_mono_out_put_r(struct snd_kcontrol *kcontrol,
 static int max98927_feedback_en_get_l(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	int data = 0;
 
 	if (i2c_states & MAX98927_CH0) {
@@ -1464,8 +1443,8 @@ static int max98927_feedback_en_get_l(struct snd_kcontrol *kcontrol,
 static int max98927_feedback_en_put_l(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	unsigned int sel = ucontrol->value.integer.value[0];
 
 	if (i2c_states & MAX98927_CH0) {
@@ -1479,8 +1458,8 @@ static int max98927_feedback_en_put_l(struct snd_kcontrol *kcontrol,
 static int max98927_feedback_en_get_r(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	int data = 0;
 
 	if (i2c_states & MAX98927_CH1) {
@@ -1494,8 +1473,8 @@ static int max98927_feedback_en_get_r(struct snd_kcontrol *kcontrol,
 static int max98927_feedback_en_put_r(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	unsigned int sel = ucontrol->value.integer.value[0];
 	if (i2c_states & MAX98927_CH1) {
 		regmap_write(max98927->regmap[MAX98927R], MAX98927_Measurement_enables, sel);
@@ -1510,8 +1489,8 @@ static int max98927_feedback_en_put_r(struct snd_kcontrol *kcontrol,
 static int max98927_left_channel_enable_get(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	int data_global = 0;
 	int data_amp = 0;
 	//int data = 0;
@@ -1530,8 +1509,8 @@ static int max98927_left_channel_enable_get(struct snd_kcontrol *kcontrol,
 static int max98927_left_channel_enable_set(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	unsigned int sel = ucontrol->value.integer.value[0];
 	max98927->spk_mode &= ~0x1;
 	max98927->spk_mode |= sel;
@@ -1544,8 +1523,8 @@ static int max98927_left_channel_enable_set(struct snd_kcontrol *kcontrol,
 static int max98927_right_channel_enable_get(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	int data_global = 0;
 	int data_amp = 0;
 
@@ -1563,8 +1542,8 @@ static int max98927_right_channel_enable_get(struct snd_kcontrol *kcontrol,
 static int max98927_right_channel_enable_set(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	unsigned int sel = ucontrol->value.integer.value[0];
 	max98927->spk_mode &= ~0x2;
 	max98927->spk_mode |= sel<<0x1;
@@ -1717,15 +1696,15 @@ static struct snd_soc_dai_driver max98927_dai[] = {
 	}
 };
 
-static int max98927_probe(struct snd_soc_codec *codec)
+static int max98927_probe(struct snd_soc_component *codec)
 {
-	struct max98927_priv *max98927 = snd_soc_codec_get_drvdata(codec);
+	struct max98927_priv *max98927 = snd_soc_component_get_drvdata(codec);
 	//struct snd_soc_dapm_context *dapm = &codec->dapm;
-	struct snd_soc_dapm_context *dapm = snd_soc_codec_get_dapm(codec);
+	struct snd_soc_dapm_context *dapm = snd_soc_component_get_dapm(codec);
 
 	pr_info("%s: enter\n", __func__);
 
-	max98927->codec = codec;
+	max98927->component = codec;
 	snd_soc_dapm_ignore_suspend(dapm, "MAX98927_OUT");
 	snd_soc_dapm_ignore_suspend(dapm, "MAX98927_IN");
 	snd_soc_dapm_ignore_suspend(dapm, "HiFi Playback");
@@ -1736,7 +1715,11 @@ static int max98927_probe(struct snd_soc_codec *codec)
 	return 0;
 }
 
-static const struct snd_soc_codec_driver soc_codec_dev_max98927 = {
+static const struct snd_soc_component_driver soc_component_dev_max98927 = {
+	.non_legacy_dai_naming = 1,
+	.idle_bias_on = 1,
+	.use_pmdown_time = 1,
+	.endianness = 1,
 	.probe			  = max98927_probe,
 	.dapm_routes	  = max98927_audio_map,
 	.num_dapm_routes  = ARRAY_SIZE(max98927_audio_map),
@@ -1761,26 +1744,47 @@ int max98927_get_i2c_states(void)
 }
 EXPORT_SYMBOL(max98927_get_i2c_states);
 
-static int max98927_reset(struct i2c_client *i2c, struct max98927_priv* max98927)
+static int max98927_reset(struct i2c_client *i2c,
+			  struct max98927_priv *max98927)
 {
-	int ret = 0;
-	max98927->reset_gpio_l= of_get_named_gpio(i2c->dev.of_node, "maxim,98927-reset-gpio", 0);
-	pr_info("max98927_reset:%d------\n", max98927->reset_gpio_l);
+	int ret;
 
-	if (max98927->reset_gpio_l > 0) {
-		ret = gpio_request(max98927->reset_gpio_l, "max_98927_reset");
-		if (ret) {
-			pr_err("max98927_i2c_probe : failed to request rest gpio %d error:%d\n",
-					max98927->reset_gpio_l, ret);
-			gpio_free(max98927->reset_gpio_l);
-			return ret;
-		}
-		gpio_direction_output(max98927->reset_gpio_l, 0);
-		msleep(10);
-		gpio_direction_output(max98927->reset_gpio_l, 1);
-		msleep(5);
+	max98927->reset_gpio_l = of_get_named_gpio(i2c->dev.of_node,
+						   "maxim,98927-reset-gpio", 0);
+	if (max98927->reset_gpio_l == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (!gpio_is_valid(max98927->reset_gpio_l)) {
+		dev_err(&i2c->dev, "invalid reset GPIO: %d\n",
+			max98927->reset_gpio_l);
+		return max98927->reset_gpio_l < 0 ?
+			max98927->reset_gpio_l : -EINVAL;
 	}
-	return ret;
+
+	ret = devm_gpio_request_one(&i2c->dev, max98927->reset_gpio_l,
+				    GPIOF_OUT_INIT_LOW, "max_98927_reset");
+	if (ret) {
+		dev_err(&i2c->dev, "failed to request reset GPIO: %d\n", ret);
+		return ret;
+	}
+
+	msleep(10);
+	gpio_set_value_cansleep(max98927->reset_gpio_l, 1);
+	msleep(5);
+
+	return 0;
+}
+
+static void max98927_disable_regulator(void *data)
+{
+	struct regulator *regulator = data;
+
+	regulator_disable(regulator);
+	regulator_set_load(regulator, 0);
+}
+
+static void max98927_clear_i2c_states(void *data)
+{
+	i2c_states = 0;
 }
 
 static bool check_max98927_presence(struct regmap* regmap)
@@ -1805,18 +1809,19 @@ static bool check_max98927_presence(struct regmap* regmap)
 static int max98927_i2c_probe(struct i2c_client *i2c,
 		const struct i2c_device_id *id)
 {
-	static struct max98927_priv *max98927 = NULL;
+	struct max98927_priv *max98927;
+	unsigned long channel = id ? id->driver_data : MAX98927L;
 	int value, i, ret = 0;
 	unsigned int presence = 0;
-	if (!max98927) {
-		max98927 = devm_kzalloc(&i2c->dev,
-				sizeof(*max98927), GFP_KERNEL);
-		if (!max98927) {
-			pr_info("------%s devm_kzalloc error!!\n", __func__);
-			return -ENOMEM;
-		}
-	}
- 	if (!of_property_read_u32(i2c->dev.of_node, "mono_stereo_mode", &value)) {
+
+	if (channel >= MAX_CHANNEL_NUM)
+		return -EINVAL;
+
+	max98927 = devm_kzalloc(&i2c->dev, sizeof(*max98927), GFP_KERNEL);
+	if (!max98927)
+		return -ENOMEM;
+
+	if (!of_property_read_u32(i2c->dev.of_node, "mono_stereo_mode", &value)) {
 		if (value > 3) {
 			pr_err("only support max to 2 channel!\n");
 			value  = 0;
@@ -1826,19 +1831,19 @@ static int max98927_i2c_probe(struct i2c_client *i2c,
 
 	if (!of_property_read_u32(i2c->dev.of_node, "interleave_mode", &value)) {
 		if (value > 1) {
-			pr_info("interleave number is wrong:\n");
+			dev_err(&i2c->dev, "invalid interleave mode: %d\n", value);
+			return -EINVAL;
 		}
 		max98927->interleave_mode = value;
 	}
 
-	#ifdef VENDOR_EDIT
 	/*Jianfeng.Qiu@PSW.MM.AudioDriver.SmartPA, 2017/02/06,
 	 *Add for max989xx dvdd.
 	 */
-	max98927->max989xx_vdd = regulator_get(&i2c->dev, "max989xx_vdd");
+	max98927->max989xx_vdd = devm_regulator_get(&i2c->dev,
+						    "max989xx_vdd");
 	if (IS_ERR(max98927->max989xx_vdd)) {
-		pr_err("regulator max989xx_vdd get failed\n ");
-		devm_kfree(&i2c->dev, max98927);
+		dev_err(&i2c->dev, "failed to get max989xx_vdd\n");
 		return PTR_ERR(max98927->max989xx_vdd);
 	} else {
 		if (regulator_count_voltages(max98927->max989xx_vdd) > 0) {
@@ -1858,71 +1863,91 @@ static int max98927_i2c_probe(struct i2c_client *i2c,
 
 	ret = regulator_enable(max98927->max989xx_vdd);
 	if (ret) {
-		pr_err("regulator_enable max989xx_vdd failed! \n");
-		devm_kfree(&i2c->dev, max98927);
+		dev_err(&i2c->dev, "failed to enable max989xx_vdd: %d\n", ret);
 		return ret;
 	}
-	#endif /* VENDOR_EDIT */
+	ret = devm_add_action_or_reset(&i2c->dev,
+				       max98927_disable_regulator,
+				       max98927->max989xx_vdd);
+	if (ret)
+		return ret;
 
 	ret = max98927_reset(i2c, max98927);     // reset pin to chip hardware reset.
+	if (ret)
+		return ret;
 
 	i2c_set_clientdata(i2c, max98927);
 
-	max98927->regmap[id->driver_data] =
+	max98927->regmap[channel] =
 		devm_regmap_init_i2c(i2c, &max98927_regmap);
-	if (IS_ERR(max98927->regmap[id->driver_data])) {
-		ret = PTR_ERR(max98927->regmap[id->driver_data]);
+	if (IS_ERR(max98927->regmap[channel])) {
+		ret = PTR_ERR(max98927->regmap[channel]);
 		dev_err(&i2c->dev,
-				"Failed to allocate chennel %lu regmap : %d\n", id->driver_data,  ret);
+			"failed to allocate channel %lu regmap: %d\n",
+			channel, ret);
+		return ret;
 	} else {    //below initialize the register by mode and chip status.
-		if (check_max98927_presence(max98927->regmap[id->driver_data])) {
-			presence = (1 << id->driver_data);
+		if (check_max98927_presence(max98927->regmap[channel])) {
+			presence = (1 << channel);
 			if (max98927->mono_stereo == 0) {
 				i2c_states |= presence;    //mark this chip, then app can address it.
 				for (i = 0;i < sizeof(reg_channel_map[0])/sizeof(reg_channel_map[0][0]);i++)
-					regmap_write(max98927->regmap[id->driver_data], reg_channel_map[0][i][0], reg_channel_map[0][i][1]);
+					regmap_write(max98927->regmap[channel], reg_channel_map[0][i][0], reg_channel_map[0][i][1]);
 			} else if (max98927->mono_stereo & presence) {
 				i2c_states |= presence;    //mark this chip, then app can address it.
-				for (i = 0;i < sizeof(reg_channel_map[id->driver_data+1])/sizeof(reg_channel_map[id->driver_data+1][0]);i++)
-					regmap_write(max98927->regmap[id->driver_data],
-							reg_channel_map[id->driver_data+1][i][0], reg_channel_map[id->driver_data+1][i][1]);
+				for (i = 0;i < sizeof(reg_channel_map[channel+1])/sizeof(reg_channel_map[channel+1][0]);i++)
+					regmap_write(max98927->regmap[channel],
+							reg_channel_map[channel+1][i][0], reg_channel_map[channel+1][i][1]);
 			}
 			for (i = 0;i < sizeof(reg_common_map)/sizeof(reg_common_map[0]);i++)
-				regmap_write(max98927->regmap[id->driver_data], reg_common_map[i][0], reg_common_map[i][1]);
+				regmap_write(max98927->regmap[channel], reg_common_map[i][0], reg_common_map[i][1]);
 
 			if (max98927->interleave_mode)
-				regmap_write(max98927->regmap[id->driver_data], MAX98927_PCM_Tx_Channel_Sources_B, 0x20);
+				regmap_write(max98927->regmap[channel], MAX98927_PCM_Tx_Channel_Sources_B, 0x20);
 
 		}
 	}
 
-	if (presence) {
-		if (max98927->dev == NULL) {
-			dev_set_name(&i2c->dev, "%s", "max98927"); //rename the i2c clinet name for easy to use.
-			ret = snd_soc_register_codec(&i2c->dev, &soc_codec_dev_max98927,
-					max98927_dai, ARRAY_SIZE(max98927_dai));
-            pr_err("****** %s snd_soc_register_codec id =%d\n",__func__,(int)(id->driver_data));
-			if (ret < 0) {
-				pr_err("max98927 Failed to register codec: %d\n", ret);
-				i2c_states = 0;
-				return ret;
-			}
-			max98927->dev = &i2c->dev;
-			pr_info("max98927 register codec ok.\n");
+	if (!presence || !i2c_states) {
+		dev_err(&i2c->dev, "MAX98927 detection failed at 0x%x\n",
+			i2c->addr);
+		return -ENODEV;
+	}
+
+	ret = devm_add_action_or_reset(&i2c->dev,
+				       max98927_clear_i2c_states, NULL);
+	if (ret)
+		return ret;
+
+	ret = devm_snd_soc_register_component(&i2c->dev,
+					      &soc_component_dev_max98927,
+					      max98927_dai,
+					      ARRAY_SIZE(max98927_dai));
+	if (ret < 0) {
+		dev_err(&i2c->dev, "failed to register codec: %d\n", ret);
+		return ret;
+	}
+	max98927->dev = &i2c->dev;
+	pr_info("max98927 register codec ok.\n");
 #ifdef USE_DSM_MISC_DEV
-			ret = misc_register(&dsm_ctrl_miscdev);
-			if (ret != 0)
-				pr_err("max98927 misc_register error:%d\n", ret);
+	ret = misc_register(&dsm_ctrl_miscdev);
+	if (ret) {
+		dev_err(&i2c->dev, "failed to register DSM misc device: %d\n",
+			ret);
+		return ret;
+	}
+	ret = devm_add_action_or_reset(&i2c->dev,
+				       max98927_misc_deregister,
+				       &dsm_ctrl_miscdev);
+	if (ret)
+		return ret;
 #endif
 
-			#ifdef CONFIG_DEBUG_FS
-			max989xx_debug_init(max98927, i2c);
-			#endif
-		}
-	} else
-		pr_err("max98927 detection failed at %s - %x. \n", i2c->name, i2c->addr);
+#ifdef CONFIG_DEBUG_FS
+	max989xx_debug_init(max98927, i2c);
+#endif
 
-	return ret;
+	return 0;
 }
 
 static int max98927_i2c_remove(struct i2c_client *client)
@@ -1931,18 +1956,12 @@ static int max98927_i2c_remove(struct i2c_client *client)
 
 	if (max98927) {
 		if (max98927->dev == &client->dev) {
-			snd_soc_unregister_codec(&client->dev);
-			i2c_set_clientdata(client, NULL);
 			#ifdef CONFIG_DEBUG_FS
 			max989xx_debug_remove(max98927);
 			#endif
-			kfree(max98927);
-
-#ifdef USE_DSM_MISC_DEV
-			misc_deregister(&dsm_ctrl_miscdev);
-#endif
 		}
 	}
+	i2c_set_clientdata(client, NULL);
 
 	return 0;
 }

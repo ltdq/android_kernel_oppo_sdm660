@@ -1325,6 +1325,12 @@ config SND_SOC_OPPO_TFA98XX
 	default y
 	select REGMAP_I2C
 
+config SND_SOC_OPPO_MAX98927
+	bool "OPPO Maxim MAX98927 speaker amplifier with DSM"
+	depends on !SND_SOC_MAX98927
+	default y
+	select REGMAP_I2C
+
 endif
 
 endmenu

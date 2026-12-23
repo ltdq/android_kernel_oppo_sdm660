@@ -1163,7 +1163,6 @@ typedef enum
 	//#BYHAND width >= 5:
 	MAX98927_REV_ID_REV_ID_Mask                                       = (0xff << 0),
 
-
 } MAX98927Registers;
 
 typedef enum{
@@ -1176,7 +1175,7 @@ typedef enum{
 struct max98927_priv {
 	struct device *dev;
 	struct regmap *regmap[MAX_CHANNEL_NUM];
-	struct snd_soc_codec *codec;
+	struct snd_soc_component *component;
 	struct max98927_pdata *pdata;
 	unsigned int spk_mode;
 	unsigned int spk_gain;
@@ -1224,12 +1223,10 @@ struct max98927_priv {
 #ifdef CONFIG_DEBUG_FS
 	struct dentry *dbg_dir;
 #endif
-	#ifdef VENDOR_EDIT
 	/*Jianfeng.Qiu@PSW.MM.AudioDriver.SmartPA, 2017/02/06,
 	 *Add for max989xx dvdd
 	 */
 	struct regulator *max989xx_vdd;
-	#endif /* VENDOR_EDIT */
 };
 
 #define MAX98927_GLOBAL_SHIFT 0
