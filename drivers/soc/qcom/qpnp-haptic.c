@@ -302,6 +302,7 @@ struct qpnp_hap_lra_ares_cfg {
       percentage variation on the lower side
  *  @ play_mode - play mode
  *  @ timeout_ms - max timeout in ms
+ *  @ min_time_ms - optional board minimum for nonzero timed pulses in ms
  *  @ time_required_to_generate_back_emf_us - the time required for sufficient
       back-emf to be generated for auto resonance to be successful
  *  @ vmax_mv - max voltage in mv
@@ -362,6 +363,7 @@ struct qpnp_hap {
 	u32				misc_clk_trim_error_reg;
 	u32				init_drive_period_code;
 	u32				timeout_ms;
+	int				min_time_ms;
 	u32				time_required_to_generate_back_emf_us;
 	u32				vmax_mv;
 	u32				vtg_min;
@@ -2283,10 +2285,13 @@ static void qpnp_timed_enable_worker(struct work_struct *work)
 	time_ms = hap->td_time_ms;
 	spin_unlock(&hap->td_lock);
 
-	state = !!time_ms;
-
 	if (time_ms < 0)
 		return;
+
+	/* Apply the board minimum before comparing a retrigger to the timer. */
+	state = !!time_ms;
+	if (state)
+		time_ms = max(time_ms, hap->min_time_ms);
 
 	mutex_lock(&hap->lock);
 
@@ -2736,6 +2741,16 @@ static int qpnp_hap_parse_dt(struct qpnp_hap *hap)
 		hap->timeout_ms = temp;
 	} else if (rc != -EINVAL) {
 		pr_err("Unable to read timeout\n");
+		return rc;
+	}
+
+	rc = of_property_read_u32(pdev->dev.of_node,
+				  "qcom,vib-timemin-ms", &temp);
+	if (!rc) {
+		if (temp > INT_MAX)
+			return -EINVAL;
+		hap->min_time_ms = min(temp, hap->timeout_ms);
+	} else if (rc != -EINVAL) {
 		return rc;
 	}
 
