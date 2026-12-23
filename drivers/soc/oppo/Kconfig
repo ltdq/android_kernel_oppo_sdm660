@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config OPPO_COMMON_SOFT
+	bool "OPPO SDM660 project and boot mode"
+	depends on ARCH_SDM660 && QCOM_SMEM=y && PROC_FS
+	help
+	  Read the factory project number and PCB revision from Qualcomm
+	  SMEM and pass the bootloader mode to the board drivers.
+
+config OPPO_DEVICE_INFO
+	bool "OPPO device information"
+	depends on OPPO_COMMON_SOFT
+	help
+	  Publish the component identifiers used by the camera and modem
+	  userspace in /proc/devinfo.
