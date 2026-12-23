@@ -654,10 +654,12 @@ static int synaptics_power_control(void *chip_data, bool enable)
     if (true == enable) {
         ret = tp_powercontrol_2v8(chip_info->hw_res, true);
         if (ret)
-            return -1;
+            return ret;
         ret = tp_powercontrol_1v8(chip_info->hw_res, true);
-        if (ret)
-            return -1;
+        if (ret) {
+            tp_powercontrol_2v8(chip_info->hw_res, false);
+            return ret;
+        }
         msleep(POWEWRUP_TO_RESET_TIME);
         synaptics_resetgpio_set(chip_info->hw_res, true);
         msleep(RESET_TO_NORMAL_TIME);
@@ -2293,6 +2295,7 @@ static int synaptics_tp_probe(struct i2c_client *client, const struct i2c_device
     ts = common_touch_data_alloc();
     if (ts == NULL) {
         TPD_INFO("ts kzalloc error\n");
+        ret = -ENOMEM;
         goto ts_malloc_failed;
     }
     memset(ts, 0, sizeof(*ts));
@@ -2347,13 +2350,12 @@ static int synaptics_tp_probe(struct i2c_client *client, const struct i2c_device
     return 0;
 
 err_register_driver:
+    i2c_set_clientdata(client, NULL);
     common_touch_data_free(ts);
-    ts = NULL;
 
 ts_malloc_failed:
+    g_chip_info = NULL;
     kfree(chip_info);
-    chip_info = NULL;
-    ret = -1;
 
     TPD_INFO("%s, probe error\n", __func__);
 

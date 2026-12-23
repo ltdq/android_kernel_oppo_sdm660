@@ -23,6 +23,7 @@
 #include <linux/time.h>
 #include <linux/delay.h>
 #include <linux/regulator/consumer.h>
+#include <soc/oppo/oppo_project.h>
 
 #ifdef CONFIG_TOUCHIRQ_UPDATE_QOS
 #include <linux/pm_qos.h>
@@ -4688,7 +4689,7 @@ static int init_input_device(struct touchpanel_data *ts)
  * If there is any Resource needed by chip_data, we can add a call-back func in this function
  * Do not care the result : Returning void type
  */
-static void init_parse_dts(struct device *dev, struct touchpanel_data *ts)
+static int init_parse_dts(struct device *dev, struct touchpanel_data *ts)
 {
     int rc;
     struct device_node *np;
@@ -4738,31 +4739,21 @@ static void init_parse_dts(struct device *dev, struct touchpanel_data *ts)
         TPD_INFO("vdd_2v8_volt not defined\n");
     }
 
-    // irq gpio
-    ts->hw_res.irq_gpio = of_get_named_gpio_flags(np, "irq-gpio", 0, &(ts->irq_flags));
-    rc = of_property_read_string(np, "chip-name", &ts->panel_data.chip_name);
-    if (rc < 0) {
-        TPD_INFO("failed to get chip name, firmware/limit name will be invalid\n");
-    }
-    if (gpio_is_valid(ts->hw_res.irq_gpio)) {
-        rc = gpio_request(ts->hw_res.irq_gpio, "tp_irq_gpio");
-        if (rc) {
-            TPD_INFO("unable to request gpio [%d]\n", ts->hw_res.irq_gpio);
-        }
-    } else {
-        TPD_INFO("irq-gpio not specified in dts\n");
-    }
+    ts->hw_res.irq_gpio = of_get_named_gpio_flags(np, "irq-gpio", 0, &ts->irq_flags);
+    if (ts->hw_res.irq_gpio < 0)
+        return ts->hw_res.irq_gpio;
+    rc = devm_gpio_request_one(dev, ts->hw_res.irq_gpio, GPIOF_IN, "tp_irq_gpio");
+    if (rc)
+        return rc;
 
-    // reset gpio
     ts->hw_res.reset_gpio = of_get_named_gpio(np, "reset-gpio", 0);
-    if (gpio_is_valid(ts->hw_res.reset_gpio)) {
-        rc = gpio_request(ts->hw_res.reset_gpio, "reset-gpio");
-        if (rc)
-            TPD_INFO("unable to request gpio [%d]\n", ts->hw_res.reset_gpio);
-    } else {
-        TPD_INFO("ts->reset-gpio not specified\n");
-    }
+    if (ts->hw_res.reset_gpio < 0)
+        return ts->hw_res.reset_gpio;
+    rc = devm_gpio_request(dev, ts->hw_res.reset_gpio, "reset-gpio");
+    if (rc)
+        return rc;
 
+    of_property_read_string(np, "chip-name", &ts->panel_data.chip_name);
     TPD_INFO("%s : irq_gpio = %d, irq_flags = 0x%x, reset_gpio = %d\n",
              __func__, ts->hw_res.irq_gpio, ts->irq_flags, ts->hw_res.reset_gpio);
 
@@ -4973,69 +4964,47 @@ static void init_parse_dts(struct device *dev, struct touchpanel_data *ts)
         ts->is_incell_panel = 0;
     }
 
-    // We can Add callback fuction here if necessary seprate some dts config for chip_data
+    return 0;
 }
 
-int init_power_control(struct touchpanel_data *ts)
+static int tp_get_supply(struct device *dev, struct regulator **supply,
+			 const char *name, int voltage)
 {
-    int ret = 0;
+	struct regulator *reg;
+	int ret;
 
-    // 1.8v
-    ts->hw_res.vcc_1v8 = regulator_get(ts->dev, "vcc_1v8");
-    if (IS_ERR_OR_NULL(ts->hw_res.vcc_1v8)) {
-        TPD_INFO("Regulator get failed vcc_1v8, ret = %d\n", ret);
-    } else {
-        if (regulator_count_voltages(ts->hw_res.vcc_1v8) > 0) {
-            ret = regulator_set_voltage(ts->hw_res.vcc_1v8, 1800000, 1800000);
-            if (ret) {
-                dev_err(ts->dev, "Regulator set_vtg failed vcc_i2c rc = %d\n", ret);
-                goto regulator_vcc_1v8_put;
-            }
+	reg = regulator_get(dev, name);
+	if (IS_ERR(reg))
+		return PTR_ERR(reg);
 
-            ret = regulator_set_load(ts->hw_res.vcc_1v8, 200000);
-            if (ret < 0) {
-                dev_err(ts->dev, "Failed to set vcc_1v8 mode(rc:%d)\n", ret);
-                goto regulator_vcc_1v8_put;
-            }
-        }
-    }
-    // vdd 2.8v
-    ts->hw_res.vdd_2v8 = regulator_get(ts->dev, "vdd_2v8");
-    if (IS_ERR_OR_NULL(ts->hw_res.vdd_2v8)) {
-        TPD_INFO("Regulator vdd2v8 get failed, ret = %d\n", ret);
-    } else {
-        if (regulator_count_voltages(ts->hw_res.vdd_2v8) > 0) {
-            TPD_INFO("set avdd voltage to %d uV\n", ts->hw_res.vdd_volt);
-            if (ts->hw_res.vdd_volt) {
-                ret = regulator_set_voltage(ts->hw_res.vdd_2v8, ts->hw_res.vdd_volt, ts->hw_res.vdd_volt);
-            } else {
-                ret = regulator_set_voltage(ts->hw_res.vdd_2v8, 3100000, 3100000);
-            }
-            if (ret) {
-                dev_err(ts->dev, "Regulator set_vtg failed vdd rc = %d\n", ret);
-                goto regulator_vdd_2v8_put;
-            }
+	/* One rail is a GPIO switch, the other a PM660 or PM660L LDO. */
+	if (regulator_count_voltages(reg) > 0) {
+		ret = regulator_set_voltage(reg, voltage, voltage);
+		if (ret)
+			goto put;
+		ret = regulator_set_load(reg, 200000);
+		if (ret < 0)
+			goto put;
+	}
 
-            ret = regulator_set_load(ts->hw_res.vdd_2v8, 200000);
-            if (ret < 0) {
-                dev_err(ts->dev, "Failed to set vdd_2v8 mode(rc:%d)\n", ret);
-                goto regulator_vdd_2v8_put;
-            }
-        }
-    }
+	*supply = reg;
+	return 0;
 
-    return 0;
+put:
+	regulator_put(reg);
+	return ret;
+}
 
-regulator_vdd_2v8_put:
-    regulator_put(ts->hw_res.vdd_2v8);
-    ts->hw_res.vdd_2v8 = NULL;
-regulator_vcc_1v8_put:
-    if (!IS_ERR_OR_NULL(ts->hw_res.vcc_1v8)) {
-        regulator_put(ts->hw_res.vcc_1v8);
-        ts->hw_res.vcc_1v8 = NULL;
-    }
+static int init_power_control(struct touchpanel_data *ts)
+{
+	struct hw_resource *hw = &ts->hw_res;
+	int ret;
 
-    return ret;
+	ret = tp_get_supply(ts->dev, &hw->vcc_1v8, "vcc_1v8", 1800000);
+	if (ret)
+		return ret;
+	return tp_get_supply(ts->dev, &hw->vdd_2v8, "vdd_2v8",
+			     hw->vdd_volt ?: 3100000);
 }
 
 int tp_powercontrol_1v8(struct hw_resource *hw_res, bool on)
@@ -5256,8 +5225,15 @@ int register_common_touch_device(struct touchpanel_data *pdata)
     int ret = -1;
 
     TPD_INFO("%s  is called\n", __func__);
+    /* Firmware paths are keyed by the project ID in SMEM. */
+    ret = oppo_project_info_init();
+    if (ret)
+        return ret;
+
     //step1 : dts parse
-    init_parse_dts(ts->dev, ts);
+    ret = init_parse_dts(ts->dev, ts);
+    if (ret)
+        return ret;
 
     //step2 : IIC interfaces init
     init_touch_interfaces(ts->dev, ts->register_is_16bit);
@@ -5271,7 +5247,7 @@ int register_common_touch_device(struct touchpanel_data *pdata)
     ts->async_workqueue = create_singlethread_workqueue("tp_async");
     if (!ts->async_workqueue) {
         ret = -ENOMEM;
-        return -1;
+        goto power_control_failed;
     }
     INIT_WORK(&ts->async_work, tp_async_work_lock);
 
@@ -5285,12 +5261,12 @@ int register_common_touch_device(struct touchpanel_data *pdata)
     ret = init_power_control(ts);
     if (ret) {
         TPD_INFO("%s: tp power init failed.\n", __func__);
-        return -1;
+        goto power_control_failed;
     }
     ret = reconfig_power_control(ts);
     if (ret) {
         TPD_INFO("%s: reconfig power failed.\n", __func__);
-        return -1;
+        goto power_control_failed;
     }
     if (!ts->ts_ops->power_control) {
         ret = -EINVAL;
@@ -5618,6 +5594,8 @@ err_check_functionality_failed:
     ts->ts_ops->power_control(ts->chip_data, false);
 
 power_control_failed:
+    if (ts->async_workqueue)
+        destroy_workqueue(ts->async_workqueue);
 
     if (!IS_ERR_OR_NULL(ts->hw_res.vdd_2v8)) {
         regulator_put(ts->hw_res.vdd_2v8);
@@ -5634,14 +5612,6 @@ power_control_failed:
 
     if (gpio_is_valid(ts->hw_res.enable1v8_gpio))
         gpio_free(ts->hw_res.enable1v8_gpio);
-
-    if (gpio_is_valid(ts->hw_res.irq_gpio)) {
-        gpio_free(ts->hw_res.irq_gpio);
-    }
-
-    if (gpio_is_valid(ts->hw_res.reset_gpio)) {
-        gpio_free(ts->hw_res.reset_gpio);
-    }
 
     if (gpio_is_valid(ts->hw_res.id1_gpio)) {
         gpio_free(ts->hw_res.id1_gpio);
