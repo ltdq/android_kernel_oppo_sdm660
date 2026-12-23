@@ -484,6 +484,7 @@ static int synaptics_enable_black_gesture(struct chip_data_s3320 *chip_info, boo
 {
     int ret;
     unsigned char report_gesture_ctrl_buf[3];
+    struct touchpanel_data *ts = i2c_get_clientdata(chip_info->client);
     unsigned char wakeup_gesture_enable_buf;
 
     TPD_INFO("%s, enable = %d\n", __func__, enable);
@@ -502,7 +503,9 @@ static int synaptics_enable_black_gesture(struct chip_data_s3320 *chip_info, boo
     }
 
     touch_i2c_write_block(chip_info->client, chip_info->reg_info.F12_2D_CTRL20, 3, &(report_gesture_ctrl_buf[0x0]));
-    wakeup_gesture_enable_buf = 0xef;   // all kinds of gesture except triangle
+    /* Keep the full ColorOS mask when the proc client requests gestures. */
+    wakeup_gesture_enable_buf = (ts->double_tap && !ts->legacy_gesture) ?
+                                ENABLE_DTAP : 0xef;
     touch_i2c_write_byte(chip_info->client, chip_info->reg_info.F12_2D_CTRL27, wakeup_gesture_enable_buf);
 
     return 0;
@@ -1926,7 +1929,7 @@ static int synaptics_tp_remove(struct i2c_client *client)
 #ifdef CONFIG_SYNAPTIC_RED
     unregister_remote_device();
 #endif
-    kfree(ts);
+    common_touch_data_free(ts);
 
     return 0;
 }

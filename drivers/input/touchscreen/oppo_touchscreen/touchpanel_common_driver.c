@@ -392,14 +392,23 @@ static void tp_gesture_handle(struct touchpanel_data *ts)
 #endif // end of CONFIG_OPPO_TP_APK
 
     if (gesture_info_temp.gesture_type != UnkownGesture && gesture_info_temp.gesture_type != FingerprintDown && gesture_info_temp.gesture_type != FingerprintUp) {
+        unsigned int key = KEY_F4;
+
+        if (ts->gesture_enable != 1)
+            return;
+        if (ts->double_tap && gesture_info_temp.gesture_type == DouTap)
+            key = KEY_WAKEUP;
+        else if (ts->legacy_gesture != 1)
+            return;
+
         memcpy(&ts->gesture, &gesture_info_temp, sizeof(struct gesture_info));
 #if GESTURE_RATE_MODE
         if(ts->geature_ignore)
             return;
 #endif
-        input_report_key(ts->input_dev, KEY_F4, 1);
+        input_report_key(ts->input_dev, key, 1);
         input_sync(ts->input_dev);
-        input_report_key(ts->input_dev, KEY_F4, 0);
+        input_report_key(ts->input_dev, key, 0);
         input_sync(ts->input_dev);
     } else if (gesture_info_temp.gesture_type == FingerprintDown) {
         ts->fp_info.touch_state = 1;
@@ -1365,49 +1374,95 @@ void switch_headset_state(int headset_state)
 }
 EXPORT_SYMBOL(switch_headset_state);
 
-/*
- *    gesture_enable = 0 : disable gesture
- *    gesture_enable = 1 : enable gesture when ps is far away
- *    gesture_enable = 2 : disable gesture when ps is near
- */
-static ssize_t proc_gesture_control_write(struct file *file, const char __user *buffer, size_t count, loff_t *ppos)
+/* ColorOS can temporarily block both wake sources when proximity is near. */
+static int tp_update_gestures(struct touchpanel_data *ts, bool legacy, u8 value)
 {
-    int value = 0;
-    char buf[4] = {0};
-    struct touchpanel_data *ts = PDE_DATA(file_inode(file));
+	int mode;
+	u8 previous_legacy;
 
-    if (count > 2)
-        return count;
-    if (!ts)
-        return count;
+	mutex_lock(&ts->mutex);
+	if (ts->gesture_test_support && ts->gesture_test.flag) {
+		mutex_unlock(&ts->mutex);
+		return -EBUSY;
+	}
 
-    if (copy_from_user(buf, buffer, count)) {
-        TPD_INFO("%s: read proc input error.\n", __func__);
-        return count;
-    }
-    sscanf(buf, "%d", &value);
-    if (value > 2 || (ts->gesture_test_support && ts->gesture_test.flag))
-        return count;
+	previous_legacy = ts->legacy_gesture;
+	if (legacy)
+		ts->legacy_gesture = value;
+	else
+		ts->double_tap = value;
 
-    mutex_lock(&ts->mutex);
-    if (ts->gesture_enable != value) {
-        ts->gesture_enable = value;
-        TPD_INFO("%s: gesture_enable = %d, is_suspended = %d\n", __func__, ts->gesture_enable, ts->is_suspended);
-        if (ts->is_incell_panel && (ts->suspend_state == TP_RESUME_EARLY_EVENT || ts->disable_gesture_ctrl) && (ts->tp_resume_order == LCD_TP_RESUME)) {
-            TPD_INFO("tp will resume, no need mode_switch in incell panel\n"); /*avoid i2c error or tp rst pulled down in lcd resume*/
-        } else if (ts->is_suspended) {
-            if (ts->fingerprint_underscreen_support && ts->fp_enable && ts->ts_ops->enable_gesture_mask) {
-                ts->ts_ops->enable_gesture_mask(ts->chip_data, ts->gesture_enable == 1);
-            } else {
-                operate_mode_switch(ts);
-            }
-        }
-    } else {
-        TPD_INFO("%s: do not do same operator :%d\n", __func__, value);
-    }
-    mutex_unlock(&ts->mutex);
+	mode = ts->legacy_gesture ?: ts->double_tap;
+	/* Switching between all gestures and double tap also changes F12. */
+	if (mode == ts->gesture_enable && previous_legacy == ts->legacy_gesture)
+		goto out;
 
-    return count;
+	ts->gesture_enable = mode;
+	if (ts->is_incell_panel &&
+	    (ts->suspend_state == TP_RESUME_EARLY_EVENT || ts->disable_gesture_ctrl) &&
+	    ts->tp_resume_order == LCD_TP_RESUME)
+		goto out;
+
+	if (ts->is_suspended && ts->i2c_ready)
+		operate_mode_switch(ts);
+out:
+	mutex_unlock(&ts->mutex);
+	return 0;
+}
+
+static ssize_t proc_gesture_control_write(struct file *file,
+					  const char __user *buffer,
+					  size_t count, loff_t *ppos)
+{
+	struct touchpanel_data *ts = PDE_DATA(file_inode(file));
+	u8 value;
+	int ret;
+
+	ret = kstrtou8_from_user(buffer, count, 10, &value);
+	if (ret)
+		return ret;
+	if (value > 2)
+		return -EINVAL;
+
+	ret = tp_update_gestures(ts, true, value);
+	if (ret)
+		return ret;
+	return count;
+}
+
+static ssize_t double_tap_show(struct kobject *kobj, struct kobj_attribute *attr,
+			       char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%u\n", READ_ONCE(g_tp->double_tap));
+}
+
+static ssize_t double_tap_store(struct kobject *kobj, struct kobj_attribute *attr,
+				const char *buf, size_t count)
+{
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+	ret = tp_update_gestures(g_tp, false, enable);
+	if (ret)
+		return ret;
+	return count;
+}
+
+static struct kobj_attribute double_tap_attr = __ATTR_RW(double_tap);
+
+static void tp_register_double_tap(struct touchpanel_data *ts)
+{
+	struct kobject *kobj = kobject_create_and_add("touchpanel", NULL);
+
+	if (!kobj || sysfs_create_file(kobj, &double_tap_attr.attr)) {
+		kobject_put(kobj);
+		dev_warn(ts->dev, "Failed to register double tap control\n");
+		return;
+	}
+	ts->gesture_kobj = kobj;
 }
 
 static ssize_t proc_gesture_control_read(struct file *file, char __user *user_buf, size_t count, loff_t *ppos)
@@ -4503,6 +4558,7 @@ static int init_input_device(struct touchpanel_data *ts)
     set_bit(BTN_TOUCH, ts->input_dev->keybit);
     if (ts->black_gesture_support) {
         set_bit(KEY_F4, ts->input_dev->keybit);
+        set_bit(KEY_WAKEUP, ts->input_dev->keybit);
 #ifdef CONFIG_OPPO_TP_APK
         set_bit(KEY_POWER, ts->input_dev->keybit);
 #endif //end of CONFIG_OPPO_TP_APK
@@ -5484,6 +5540,8 @@ int register_common_touch_device(struct touchpanel_data *pdata)
     }
     tp_register_times++;
     g_tp = ts;
+    if (ts->black_gesture_support)
+        tp_register_double_tap(ts);
     complete(&ts->pm_complete);
     TPD_INFO("Touch panel probe : normal end\n");
     return 0;
@@ -6045,11 +6103,13 @@ struct touchpanel_data *common_touch_data_alloc(void)
 
 int common_touch_data_free(struct touchpanel_data *pdata)
 {
-    if (pdata) {
-        kfree(pdata);
+    if (pdata && pdata->gesture_kobj) {
+        sysfs_remove_file(pdata->gesture_kobj, &double_tap_attr.attr);
+        kobject_put(pdata->gesture_kobj);
     }
-
-    g_tp = NULL;
+    if (pdata == g_tp)
+        g_tp = NULL;
+    kfree(pdata);
     return 0;
 }
 
