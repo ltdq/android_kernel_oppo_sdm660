@@ -1322,7 +1322,7 @@ static int mdss_fb_probe(struct platform_device *pdev)
 	mfd->calib_mode_bl = 0;
 	mfd->unset_bl_level = U32_MAX;
 	mfd->bl_extn_level = U64_MAX;
-	mfd->bl_level_usr = backlight_led.brightness;
+	mfd->bl_level_usr = mfd->bl_level;
 
 	mfd->pdev = pdev;
 
