@@ -1721,9 +1721,10 @@ static int smblib_vbus_regulator_disable(struct regulator_dev *rdev)
 		goto unlock;
 
 	rc = _smblib_vbus_regulator_disable(rdev);
-	if (rc >= 0)
-		chg->otg_en = false;
+	if (rc < 0)
+		goto unlock;
 
+	chg->otg_en = false;
 	if (chg->usb_icl_votable)
 		vote(chg->usb_icl_votable, USBIN_USBIN_BOOST_VOTER, false, 0);
 unlock:

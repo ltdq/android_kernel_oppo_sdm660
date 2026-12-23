@@ -293,6 +293,7 @@ struct dwc3_msm {
 	/* VBUS regulator for host mode */
 	struct regulator	*vbus_reg;
 	bool			oppo_micro_usb;
+	bool			vbus_release_pending;
 	int			vbus_retry_count;
 	bool			resume_pending;
 	atomic_t                pm_suspended;
@@ -4184,6 +4185,20 @@ static int dwc3_msm_set_host_session(struct dwc3_msm *mdwc, bool active)
 	return ret;
 }
 
+static int dwc3_msm_disable_vbus(struct dwc3_msm *mdwc)
+{
+	int ret;
+
+	if (IS_ERR_OR_NULL(mdwc->vbus_reg))
+		return 0;
+
+	ret = regulator_disable(mdwc->vbus_reg);
+	/* A failed disable leaves the consumer's enable reference intact. */
+	if (mdwc->oppo_micro_usb)
+		mdwc->vbus_release_pending = ret != 0;
+	return ret;
+}
+
 static int dwc3_msm_remove(struct platform_device *pdev)
 {
 	struct dwc3_msm	*mdwc = platform_get_drvdata(pdev);
@@ -4240,8 +4255,9 @@ static int dwc3_msm_remove(struct platform_device *pdev)
 	if (mdwc->bus_perf_client)
 		msm_bus_scale_unregister_client(mdwc->bus_perf_client);
 
-	if (!IS_ERR_OR_NULL(mdwc->vbus_reg))
-		regulator_disable(mdwc->vbus_reg);
+	if (!mdwc->oppo_micro_usb || mdwc->in_host_mode ||
+	    mdwc->vbus_release_pending)
+		dwc3_msm_disable_vbus(mdwc);
 	if (mdwc->in_host_mode)
 		dwc3_msm_set_host_session(mdwc, false);
 
@@ -4389,7 +4405,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 	}
 
 	if (on) {
-		/* Unlike a Type-C controller, PM660 requires a VBUS vote. */
+		/* The PM660 Micro-USB circuit requires a VBUS vote. */
 		if (mdwc->oppo_micro_usb && IS_ERR(mdwc->vbus_reg))
 			return PTR_ERR(mdwc->vbus_reg);
 		ret = dwc3_msm_set_host_session(mdwc, true);
@@ -4438,8 +4454,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			dev_err(mdwc->dev,
 				"%s: failed to add XHCI pdev ret=%d\n",
 				__func__, ret);
-			if (!IS_ERR_OR_NULL(mdwc->vbus_reg))
-				regulator_disable(mdwc->vbus_reg);
+			dwc3_msm_disable_vbus(mdwc);
 
 			mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
 			mdwc->ss_phy->flags &= ~PHY_HOST_MODE;
@@ -4489,8 +4504,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		dev_dbg(mdwc->dev, "%s: turn off host\n", __func__);
 
 		usb_unregister_atomic_notify(&mdwc->usbdev_nb);
-		if (!IS_ERR_OR_NULL(mdwc->vbus_reg))
-			ret = regulator_disable(mdwc->vbus_reg);
+		ret = dwc3_msm_disable_vbus(mdwc);
 		if (ret) {
 			dev_err(mdwc->dev, "unable to disable vbus_reg\n");
 			/* PM660 keeps VOOC blocked on a failed boost shutdown. */
@@ -4760,6 +4774,10 @@ static void dwc3_otg_sm_work(struct work_struct *w)
 		return;
 	}
 
+	/* Finish PM660 boost shutdown before starting either USB role. */
+	if (mdwc->vbus_release_pending && dwc3_msm_disable_vbus(mdwc))
+		goto reschedule;
+
 	state = dwc3_drd_state_string(mdwc->drd_state);
 	dev_dbg(mdwc->dev, "%s state\n", state);
 	dbg_event(0xFF, state, 0);
@@ -4892,19 +4910,17 @@ static void dwc3_otg_sm_work(struct work_struct *w)
 			work = 1;
 		} else {
 			ret = dwc3_otg_start_host(mdwc, 1);
-			if ((ret == -EPROBE_DEFER) &&
-						mdwc->vbus_retry_count < 3) {
-				/*
-				 * Get regulator failed as regulator driver is
-				 * not up yet. Will try to start host after 1sec
-				 */
-				dev_dbg(mdwc->dev, "Unable to get vbus regulator. Retrying...\n");
+			if ((ret == -EPROBE_DEFER ||
+			     (mdwc->oppo_micro_usb && ret == -EBUSY)) &&
+			    mdwc->vbus_retry_count < 3) {
+				/* GPIO ID may fall while external VBUS is decaying. */
+				dev_dbg(mdwc->dev, "retry host VBUS: %d\n", ret);
 				delay = VBUS_REG_CHECK_DELAY;
 				work = 1;
 				mdwc->vbus_retry_count++;
 			} else if (ret) {
 				dev_err(mdwc->dev, "unable to start host\n");
-				goto ret;
+				break;
 			} else {
 				mdwc->drd_state = DRD_STATE_HOST;
 			}
@@ -4932,11 +4948,12 @@ static void dwc3_otg_sm_work(struct work_struct *w)
 
 	}
 
-	if (work)
+reschedule:
+	if (mdwc->vbus_release_pending)
+		queue_delayed_work(mdwc->sm_usb_wq, &mdwc->sm_work,
+				   VBUS_REG_CHECK_DELAY);
+	else if (work)
 		queue_delayed_work(mdwc->sm_usb_wq, &mdwc->sm_work, delay);
-
-ret:
-	return;
 }
 
 #ifdef CONFIG_PM_SLEEP
