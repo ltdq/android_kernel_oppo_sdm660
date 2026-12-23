@@ -292,6 +292,7 @@ struct dwc3_msm {
 
 	/* VBUS regulator for host mode */
 	struct regulator	*vbus_reg;
+	bool			oppo_micro_usb;
 	int			vbus_retry_count;
 	bool			resume_pending;
 	atomic_t                pm_suspended;
@@ -3381,6 +3382,9 @@ static int dwc3_msm_vbus_notifier(struct notifier_block *nb,
 	if (!edev || !mdwc)
 		return NOTIFY_DONE;
 
+	if (!event && mdwc->oppo_micro_usb)
+		WRITE_ONCE(mdwc->max_power, 0);
+
 	if (!mdwc->usb_data_enabled) {
 		if (event)
 			dwc3_msm_gadget_vbus_draw(mdwc, 500);
@@ -3429,6 +3433,7 @@ static int dwc3_msm_vbus_notifier(struct notifier_block *nb,
 static int dwc3_msm_extcon_register(struct dwc3_msm *mdwc)
 {
 	struct device_node *node = mdwc->dev->of_node;
+	struct device_node *connector;
 	struct extcon_dev *edev;
 	int idx, extcon_cnt, ret = 0;
 	bool check_vbus_state, check_id_state, phandle_found = false;
@@ -3438,6 +3443,13 @@ static int dwc3_msm_extcon_register(struct dwc3_msm *mdwc)
 		dev_err(mdwc->dev, "of_count_phandle_with_args failed\n");
 		return -ENODEV;
 	}
+
+	/* R11 boards share the PM660 ID and VBUS path with the VOOC MCU. */
+	connector = of_parse_phandle(node, "extcon", 0);
+	mdwc->oppo_micro_usb = connector &&
+		of_device_is_compatible(connector, "oppo,pm660-smb2") &&
+		of_property_read_bool(connector, "qcom,micro-usb");
+	of_node_put(connector);
 
 	mdwc->extcon = devm_kcalloc(mdwc->dev, extcon_cnt,
 					sizeof(*mdwc->extcon), GFP_KERNEL);
@@ -3547,6 +3559,10 @@ static ssize_t mode_store(struct device *dev, struct device_attribute *attr,
 		mdwc->vbus_active = true;
 		mdwc->id_state = DWC3_ID_FLOAT;
 	} else if (sysfs_streq(buf, "host")) {
+		/* A manual request must not override a sink-only port. */
+		if (mdwc->oppo_micro_usb &&
+		    extcon_get_state(mdwc->extcon[0].edev, EXTCON_USB_HOST) <= 0)
+			return -EBUSY;
 		mdwc->vbus_active = false;
 		mdwc->id_state = DWC3_ID_GROUND;
 	} else {
@@ -4146,6 +4162,28 @@ err:
 	return ret;
 }
 
+/*
+ * Serialize the whole host session with the VOOC mux, including the
+ * interval between switching boost off and unregistering xHCI. The PM660
+ * driver owns cable detection and re-samples ID when the mux is released.
+ */
+static int dwc3_msm_set_host_session(struct dwc3_msm *mdwc, bool active)
+{
+	union power_supply_propval val = { .intval = active };
+	struct power_supply *psy;
+	int ret;
+
+	if (!mdwc->oppo_micro_usb)
+		return 0;
+
+	psy = power_supply_get_by_name("usb");
+	if (!psy)
+		return -EPROBE_DEFER;
+	ret = power_supply_set_property(psy, POWER_SUPPLY_PROP_USB_OTG, &val);
+	power_supply_put(psy);
+	return ret;
+}
+
 static int dwc3_msm_remove(struct platform_device *pdev)
 {
 	struct dwc3_msm	*mdwc = platform_get_drvdata(pdev);
@@ -4204,6 +4242,8 @@ static int dwc3_msm_remove(struct platform_device *pdev)
 
 	if (!IS_ERR_OR_NULL(mdwc->vbus_reg))
 		regulator_disable(mdwc->vbus_reg);
+	if (mdwc->in_host_mode)
+		dwc3_msm_set_host_session(mdwc, false);
 
 	if (mdwc->wakeup_irq[HS_PHY_IRQ].irq)
 		disable_irq(mdwc->wakeup_irq[HS_PHY_IRQ].irq);
@@ -4349,6 +4389,13 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 	}
 
 	if (on) {
+		/* Unlike a Type-C controller, PM660 requires a VBUS vote. */
+		if (mdwc->oppo_micro_usb && IS_ERR(mdwc->vbus_reg))
+			return PTR_ERR(mdwc->vbus_reg);
+		ret = dwc3_msm_set_host_session(mdwc, true);
+		if (ret)
+			return ret;
+
 		dev_dbg(mdwc->dev, "%s: turn on host\n", __func__);
 
 		mdwc->hs_phy->flags |= PHY_HOST_MODE;
@@ -4369,11 +4416,15 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
 			mdwc->ss_phy->flags &= ~PHY_HOST_MODE;
 			pm_runtime_put_sync(mdwc->dev);
+			dwc3_msm_set_host_session(mdwc, false);
 			dbg_event(0xFF, "vregerr psync",
 				atomic_read(&mdwc->dev->power.usage_count));
 			return ret;
 		}
 
+		/* Allow the Micro-USB VBUS rail to settle before enumeration. */
+		if (mdwc->oppo_micro_usb)
+			msleep(50);
 
 		mdwc->host_nb.notifier_call = dwc3_msm_host_notifier;
 		usb_register_notify(&mdwc->host_nb);
@@ -4395,7 +4446,9 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			pm_runtime_put_sync(mdwc->dev);
 			dbg_event(0xFF, "pdeverr psync",
 				atomic_read(&mdwc->dev->power.usage_count));
+			usb_unregister_atomic_notify(&mdwc->usbdev_nb);
 			usb_unregister_notify(&mdwc->host_nb);
+			dwc3_msm_set_host_session(mdwc, false);
 			return ret;
 		}
 
@@ -4440,7 +4493,9 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			ret = regulator_disable(mdwc->vbus_reg);
 		if (ret) {
 			dev_err(mdwc->dev, "unable to disable vbus_reg\n");
-			return ret;
+			/* PM660 keeps VOOC blocked on a failed boost shutdown. */
+			if (!mdwc->oppo_micro_usb)
+				return ret;
 		}
 
 		cancel_delayed_work_sync(&mdwc->perf_vote_work);
@@ -4464,6 +4519,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_DEVICE);
 		dwc3_usb3_phy_suspend(dwc, false);
 		mdwc->in_host_mode = false;
+		dwc3_msm_set_host_session(mdwc, false);
 
 		/* wait for LPM, to ensure h/w is reset after stop_host */
 		set_bit(WAIT_FOR_LPM, &mdwc->inputs);
@@ -4655,7 +4711,12 @@ static int dwc3_msm_gadget_vbus_draw(struct dwc3_msm *mdwc, unsigned int mA)
 		goto set_prop;
 	}
 
-	if (mdwc->max_power == mA || psy_type != POWER_SUPPLY_TYPE_USB)
+	if (READ_ONCE(mdwc->max_power) == mA || psy_type != POWER_SUPPLY_TYPE_USB)
+		return 0;
+
+	/* Keep the negotiated SDP vote across transient gadget suspends. */
+	if (mdwc->oppo_micro_usb && READ_ONCE(mdwc->vbus_active) &&
+	    READ_ONCE(mdwc->max_power) > 2 && (mA == 0 || mA == 2))
 		return 0;
 
 	/* Set max current limit in uA */
@@ -4670,7 +4731,7 @@ set_prop:
 		return ret;
 	}
 
-	mdwc->max_power = mA;
+	WRITE_ONCE(mdwc->max_power, mA);
 	return 0;
 }
 

@@ -4451,10 +4451,17 @@ int oppo_smb2_set_vooc_sink(bool enable)
 		rc = -ENODEV;
 		goto out;
 	}
+	/* Recheck APSD here, the policy's charger type can outlive a cable. */
+	if (smblib_get_apsd_result(chg)->pst != POWER_SUPPLY_TYPE_USB_DCP ||
+	    extcon_get_state(chg->extcon, EXTCON_USB)) {
+		rc = -EBUSY;
+		goto out;
+	}
 	rc = smblib_get_host_id(chg);
 	if (rc < 0)
 		goto out;
-	if (rc || chg->otg_en || extcon_get_state(chg->extcon, EXTCON_USB_HOST)) {
+	if (rc || chg->host_active || chg->otg_en ||
+	    extcon_get_state(chg->extcon, EXTCON_USB_HOST)) {
 		rc = -EBUSY;
 		goto out;
 	}
@@ -5658,6 +5665,21 @@ static int smb2_usb_set_prop(struct power_supply *psy,
 	struct smb2 *chip = power_supply_get_drvdata(psy);
 	struct smb_charger *chg = &chip->chg;
 	int rc = 0;
+
+	/*
+	 * Kernel-only handshake, independent of USB input presence. Do not
+	 * wait for DWC3 work while holding either charger mutex.
+	 */
+	if (chg->micro_usb_mode && psp == POWER_SUPPLY_PROP_USB_OTG) {
+		mutex_lock(&chg->otg_oc_lock);
+		if (val->intval && (chg->vooc_sink ||
+		    extcon_get_state(chg->extcon, EXTCON_USB_HOST) <= 0))
+			rc = -EBUSY;
+		else
+			chg->host_active = !!val->intval;
+		mutex_unlock(&chg->otg_oc_lock);
+		return rc;
+	}
 
 	mutex_lock(&chg->lock);
 

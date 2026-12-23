@@ -305,7 +305,9 @@ struct smb_charger {
 	bool			chg_done;
 	bool			micro_usb_mode;
 	bool			otg_en;
-	bool			vooc_sink; /* protected by otg_oc_lock */
+	/* DWC3 host and VOOC mux ownership are serialized by otg_oc_lock. */
+	bool			host_active;
+	bool			vooc_sink;
 	bool			vconn_en;
 	bool			suspend_input_on_debug_batt;
 	int			otg_attempts;
