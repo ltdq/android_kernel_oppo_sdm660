@@ -4,102 +4,56 @@
 * Description: For short circuit battery check
 * Version   : 1.0
 * Date      : 2017-10-01
-* Author    : SJC@PhoneSW.BSP		   	
+* Author    : SJC@PhoneSW.BSP
 * ------------------------------ Revision History: --------------------------------
 * <version>       <date>        	<author>              		<desc>
 * Revision 1.0    2017-10-01  	SJC@PhoneSW.BSP    		Created for new architecture
 ***********************************************************************************/
-#include <linux/delay.h>
-#include <linux/power_supply.h>	
-#include <linux/proc_fs.h>
-#include <asm/uaccess.h>
-
-#ifdef CONFIG_OPPO_CHARGER_MTK
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-#include <mach/mt_boot.h>
-#include <mach/mt_typedefs.h>
-#include <mach/mt_gpio.h>
-#endif
-#include <linux/slab.h>
-#else
-#include <linux/spinlock.h>
-#include <linux/gpio.h>
-#include <linux/errno.h>
-#include <linux/delay.h>
-#include <linux/module.h>
-#include <linux/interrupt.h>
-#include <linux/slab.h>
-#include <linux/sched.h>
-#include <linux/of.h>
-#include <linux/of_gpio.h>
-#include <linux/bitops.h>
-#include <linux/regulator/driver.h>
-#include <linux/regulator/of_regulator.h>
-#include <linux/regulator/machine.h>
-#include <linux/spmi.h>
-#include <linux/printk.h>
-#include <linux/ratelimit.h>
-#include <linux/debugfs.h>
-#include <linux/leds.h>
-#include <linux/rtc.h>
-#include <linux/qpnp/qpnp-adc.h>
-#include <linux/batterydata-lib.h>
-#include <linux/of_batterydata.h>
-#include <linux/msm_bcl.h>
-#include <linux/ktime.h>
+#include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/sort.h>
+#include <linux/ktime.h>
 #include <soc/oppo/boot_mode.h>
-#endif
 
 #include "oppo_charger.h"
 #include "oppo_short.h"
-#include "oppo_vooc.h"
-#include "oppo_short_ic.h"
 
 #define OPPO_CHG_UPDATE_INTERVAL_SEC	5
 
 #ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-static bool short_d_on = false;
-#define short_debug(fmt,...) \
-  do { \
-    if (short_d_on == true) { \
-		printk(KERN_CRIT pr_fmt("=====[OPPO_CHG]"fmt),##__VA_ARGS__); \
-    } \
-  } while (0)
-
 static int short_c_battery_status = SHORT_C_BATT_STATUS__NORMAL;
 static int short_c_switch_status = SHORT_C_BATT_SW_STATUS__OFF;
 static int short_c_feature_sw_status = SHORT_C_BATT_FEATURE_SW_STATUS__ON;
 static int short_c_feature_hw_status = SHORT_C_BATT_FEATURE_HW_STATUS__OFF;
 static int __init oppo_short_c_battery_status_init(char *str)
 {
-	sscanf(str, "%d", &short_c_battery_status);
-	chg_err("short_c_battery_status[%d]\n", short_c_battery_status);
-	return 0;
+	if (kstrtoint(str, 10, &short_c_battery_status))
+		pr_warn("invalid short_c_battery_status\n");
+	return 1;
 }
 __setup("short_c_battery_status=", oppo_short_c_battery_status_init);
 
 static int __init oppo_short_c_switch_status_init(char *str)
 {
-	sscanf(str, "%d", &short_c_switch_status);
-	chg_err("short_c_switch_status[%d]\n", short_c_switch_status);
-	return 0;
+	if (kstrtoint(str, 10, &short_c_switch_status))
+		pr_warn("invalid short_c_switch_status\n");
+	return 1;
 }
 __setup("short_c_switch_status=", oppo_short_c_switch_status_init);
 
 static int __init oppo_short_c_feature_sw_status_init(char *str)
 {
-	sscanf(str, "%d", &short_c_feature_sw_status);
-	chg_err("short_c_feature_sw_status[%d]\n", short_c_feature_sw_status);
-	return 0;
+	if (kstrtoint(str, 10, &short_c_feature_sw_status))
+		pr_warn("invalid short_c_feature_sw_status\n");
+	return 1;
 }
 __setup("short_c_feature_sw_status=", oppo_short_c_feature_sw_status_init);
 
 static int __init oppo_short_c_feature_hw_status_init(char *str)
 {
-	sscanf(str, "%d", &short_c_feature_hw_status);
-	chg_err("short_c_feature_hw_status[%d]\n", short_c_feature_hw_status);
-	return 0;
+	if (kstrtoint(str, 10, &short_c_feature_hw_status))
+		pr_warn("invalid short_c_feature_hw_status\n");
+	return 1;
 }
 __setup("short_c_feature_hw_status=", oppo_short_c_feature_hw_status_init);
 
@@ -123,190 +77,45 @@ int oppo_short_c_batt_feature_hw_status_init(void)
 	return short_c_feature_hw_status;
 }
 
-static struct short_c_batt_item short_c_batt_items[] = {
-	/*batt chging cycle*/
-	{
-		.name = "batt_chging_cycle_threshold",
-		.value = 0
-	},
-	{
-		.name = "batt_chging_cycles",
-		.value = 0
-	},
-	/*timer*/
-	{
-		.name = "cv_timer1",
-		.value = 0
-	},
-	{
-		.name = "full_timer2",
-		.value = 0
-	},
-	{
-		.name = "full_timer3",
-		.value = 0
-	},
-	{
-		.name = "full_timer4",
-		.value = 0
-	},
-	{
-		.name = "full_timer5",
-		.value = 0
-	},
-	/*rbatt*/
-	{
-		.name = "cool_temp_rbatt",
-		.value = 0
-	},
-	{
-		.name = "little_cool_temp_rbatt",
-		.value = 0
-	},
-	{
-		.name = "normal_temp_rbatt",
-		.value = 0
-	},
-	/*delta vbatt*/
-	{
-		.name = "full_delta_vbatt1_mv",
-		.value = 0
-	},
-	{
-		.name = "full_delta_vbatt2_mv",
-		.value = 0
-	},
-	/*exception2*/
-	{
-		.name = "ex2_lower_ibatt_ma",
-		.value = 0
-	},
-	{
-		.name = "ex2_low_ibatt_ma",
-		.value = 0
-	},
-	{
-		.name = "ex2_high_ibatt_ma",
-		.value = 0
-	},
-	{
-		.name = "ex2_lower_ibatt_count",
-		.value = 0
-	},
-	{
-		.name = "ex2_low_ibatt_count",
-		.value = 0
-	},
-	{
-		.name = "ex2_high_ibatt_count",
-		.value = 0
-	},
-	/*dynamic delta vbatt*/
-	{
-		.name = "dyna1_low_avg_dv_mv",
-		.value = 0
-	},
-	{
-		.name = "dyna1_high_avg_dv_mv",
-		.value = 0
-	},
-	{
-		.name = "dyna1_delta_dv_mv",
-		.value = 0
-	},
-	{
-		.name = "dyna2_low_avg_dv_mv",
-		.value = 0
-	},
-	{
-		.name = "dyna2_high_avg_dv_mv",
-		.value = 0
-	},
-	{
-		.name = "dyna2_delta_dv_mv",
-		.value = 0
-	},
-	/*control switch*/
-	{
-		.name = "is_recheck_on",
-		.value = 0
-	},
-	{
-		.name = "is_switch_on",
-		.value = 0
-	},
-	{
-		.name = "is_feature_on",
-		.value = 0
-	},
-};
-
-#ifdef CONFIG_OPPO_CHARGER_MTK
-static bool oppo_is_power_off_chg(struct oppo_chg_chip *chip)
+/* R11 and R11s ship the same sys_bad_battery_config thresholds. */
+void oppo_short_c_batt_init(struct oppo_chg_chip *chip)
 {
-#ifdef CONFIG_MTK_KERNEL_POWER_OFF_CHARGING
-	if (chip->boot_mode == KERNEL_POWER_OFF_CHARGING_BOOT)
-		return true;
-	else
-#endif
-		return false;
-}
+	struct short_c_batt_data *state = &chip->short_c_batt;
 
-static bool oppo_is_normal_boot(struct oppo_chg_chip *chip)
-{
-	if (chip->boot_mode == NORMAL_BOOT)
-		return true;
-	return false;
-}
-#else /* CONFIG_OPPO_CHARGER_MTK */
-extern bool qpnp_is_power_off_charging(void);
-static bool oppo_is_power_off_chg(struct oppo_chg_chip *chip)
-{
-	return qpnp_is_power_off_charging();
-}
-
-static bool oppo_is_normal_boot(struct oppo_chg_chip *chip)
-{
-	if (chip->boot_mode == MSM_BOOT_MODE__NORMAL)
-		return true;
-	return false;
-}
-#endif /* CONFIG_OPPO_CHARGER_MTK */
-
-extern void sort(void *base, size_t num, size_t size,
-	  int (*cmp_func)(const void *, const void *),
-	  void (*swap_func)(void *, void *, int size));
-
-static int oppo_digit_num_len(const char *str)
-{
-	int len = 0;
-
-	while (*str) {
-		if (*str >= '0' && *str <= '9')
-			len++;
-		else
-			break;
-		str++;
-	}
-	return len;
+	state->batt_chging_cycle_threshold = 500;
+	state->cv_timer1 = 5400 / OPPO_CHG_UPDATE_INTERVAL_SEC;
+	state->full_timer2 = 1500 / OPPO_CHG_UPDATE_INTERVAL_SEC;
+	state->full_timer3 = 1200 / OPPO_CHG_UPDATE_INTERVAL_SEC;
+	state->full_timer4 = 2400 / OPPO_CHG_UPDATE_INTERVAL_SEC;
+	state->full_timer5 = 300 / OPPO_CHG_UPDATE_INTERVAL_SEC;
+	state->cool_temp_rbatt = 600;
+	state->little_cool_temp_rbatt = 450;
+	state->normal_temp_rbatt = 300;
+	state->full_delta_vbatt1_mv = 8;
+	state->full_delta_vbatt2_mv = 14;
+	state->ex2_lower_ibatt_ma = 10;
+	state->ex2_low_ibatt_ma = 20;
+	state->ex2_high_ibatt_ma = 50;
+	state->ex2_lower_ibatt_count = 10;
+	state->ex2_low_ibatt_count = 20;
+	state->ex2_high_ibatt_count = 3;
 }
 
 static int oppo_cmpint(const void *a, const void *b)
 {
-	return *(int *)a - *(int *)b;
+	int x = *(const int *)a, y = *(const int *)b;
+
+	return (x > y) - (x < y);
 }
 
 bool oppo_short_c_batt_is_prohibit_chg(struct oppo_chg_chip *chip)
 {
-	if (chip->short_c_batt.limit_chg) {
-		chg_err("limit chg!\n");
-		return true;
-	}
+	if (!chip)
+		return false;
 
-	if (chip->short_c_batt.is_feature_hw_on == SHORT_C_BATT_FEATURE_HW_STATUS__ON){
-		if (chip->short_c_batt.ic_short_otp_st == false){
-			return true;
-		}
+	if (chip->short_c_batt.limit_chg) {
+		pr_debug("limit chg!\n");
+		return true;
 	}
 
 	if (chip->short_c_batt.is_feature_sw_on == SHORT_C_BATT_FEATURE_SW_STATUS__OFF)
@@ -326,8 +135,11 @@ bool oppo_short_c_batt_is_prohibit_chg(struct oppo_chg_chip *chip)
 
 bool oppo_short_c_batt_is_disable_rechg(struct oppo_chg_chip *chip)
 {
+	if (!chip)
+		return false;
+
 	if (chip->short_c_batt.limit_rechg) {
-		chg_err("limit rechg!\n");
+		pr_debug("limit rechg!\n");
 		return true;
 	}
 
@@ -344,197 +156,15 @@ static void oppo_short_c_batt_set_disable_rechg(struct oppo_chg_chip *chip, bool
 
 bool oppo_short_c_batt_get_cv_status(struct oppo_chg_chip *chip)
 {
-	return chip->short_c_batt.cv_satus;
+	return chip && chip->short_c_batt.cv_satus;
 }
 
-static bool oppo_short_c_batt_data_is_mounted(void)
+static void oppo_short_log_fault(struct oppo_chg_chip *chip, int code,
+				 int temp1, int temp2, int mv1, int mv2, int seconds)
 {
-	struct file *fp;
-
-	fp = filp_open(BAD_CONFIG_FILE, O_RDONLY, 0644);
-	if (IS_ERR(fp)) {
-		return false;
-	} else {
-		filp_close(fp, NULL);
-		return true;
-	}
-}
-
-static int oppo_short_c_batt_read_file(struct oppo_chg_chip *chip)
-{
-	struct file *fp;
-	mm_segment_t old_fs;
-	loff_t pos;
-	char *buf;
-	char *p;
-	char buf_tmp[32] = {'\0'};
-	int ret;
-	int i;
-	ssize_t nread;
-
-	fp = filp_open(BAD_CONFIG_FILE, O_RDONLY, 0644);
-	if (IS_ERR(fp)) {
-		chg_err("open %s file error\n", BAD_CONFIG_FILE);
-		return -1;
-	}
-
-	buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
-	if (buf == NULL) {
-		chg_err("failed to allocate buffer\n");
-		filp_close(fp, NULL);
-		return -ENOMEM;
-	}
-	memset(buf, '\0', PAGE_SIZE - 1);
-
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
-	pos = 0;
-	nread = vfs_read(fp, buf, PAGE_SIZE - 1, &pos);
-	filp_close(fp, NULL);
-	set_fs(old_fs);
-	if (nread < 0) {
-		chg_err("read %s file error\n", BAD_CONFIG_FILE);
-		goto err;
-	}
-
-	for (i = 0; i < ARRAY_SIZE(short_c_batt_items); i++) {
-		p = strstr(buf, short_c_batt_items[i].name);
-		if (p != 0) {
-			p = p + strlen(short_c_batt_items[i].name) + strlen(":");
-			strncpy(buf_tmp, p, oppo_digit_num_len(p));
-			buf_tmp[oppo_digit_num_len(p)] = '\0';
-			ret = kstrtouint(buf_tmp, 10, &(short_c_batt_items[i].value));
-			if (ret != 0) {
-				short_c_batt_items[i].value = INVALID_DATA;
-				chg_err("err: %s[%d]\n", short_c_batt_items[i].name, short_c_batt_items[i].value);
-			} else {
-				/*userspace write abs(INVALID_DATA) as invalid data*/
-				if (short_c_batt_items[i].value == -INVALID_DATA)
-					short_c_batt_items[i].value = INVALID_DATA;
-				chg_err("%s[%d]\n", short_c_batt_items[i].name, short_c_batt_items[i].value);
-				short_debug("%s[%d]\n", short_c_batt_items[i].name, short_c_batt_items[i].value);
-			}
-		} else {
-			short_c_batt_items[i].value = INVALID_DATA;
-			chg_err("CAN NOT find %s, set to INVALID_DATA\n", short_c_batt_items[i].name);
-		}
-	}
-
-	chip->short_c_batt.batt_chging_cycle_threshold = short_c_batt_items[0].value;
-	chip->short_c_batt.batt_chging_cycles = short_c_batt_items[1].value;
-
-	chip->short_c_batt.cv_timer1 = short_c_batt_items[2].value / OPPO_CHG_UPDATE_INTERVAL_SEC;
-	chip->short_c_batt.full_timer2 = short_c_batt_items[3].value / OPPO_CHG_UPDATE_INTERVAL_SEC;
-	chip->short_c_batt.full_timer3 = short_c_batt_items[4].value / OPPO_CHG_UPDATE_INTERVAL_SEC;
-	chip->short_c_batt.full_timer4 = short_c_batt_items[5].value / OPPO_CHG_UPDATE_INTERVAL_SEC;
-	chip->short_c_batt.full_timer5 = short_c_batt_items[6].value / OPPO_CHG_UPDATE_INTERVAL_SEC;
-
-	chip->short_c_batt.cool_temp_rbatt = short_c_batt_items[7].value;
-	chip->short_c_batt.little_cool_temp_rbatt = short_c_batt_items[8].value;
-	chip->short_c_batt.normal_temp_rbatt = short_c_batt_items[9].value;
-
-	chip->short_c_batt.full_delta_vbatt1_mv = short_c_batt_items[10].value;
-	chip->short_c_batt.full_delta_vbatt2_mv = short_c_batt_items[11].value;
-
-	chip->short_c_batt.ex2_lower_ibatt_ma = short_c_batt_items[12].value;
-	chip->short_c_batt.ex2_low_ibatt_ma = short_c_batt_items[13].value;
-	chip->short_c_batt.ex2_high_ibatt_ma = short_c_batt_items[14].value;
-	chip->short_c_batt.ex2_lower_ibatt_count = short_c_batt_items[15].value;
-	chip->short_c_batt.ex2_low_ibatt_count = short_c_batt_items[16].value;
-	chip->short_c_batt.ex2_high_ibatt_count = short_c_batt_items[17].value;
-
-	chip->short_c_batt.dyna1_low_avg_dv_mv = short_c_batt_items[18].value;
-	chip->short_c_batt.dyna1_high_avg_dv_mv = short_c_batt_items[19].value;
-	chip->short_c_batt.dyna1_delta_dv_mv = short_c_batt_items[20].value;
-	chip->short_c_batt.dyna2_low_avg_dv_mv = short_c_batt_items[21].value;
-	chip->short_c_batt.dyna2_high_avg_dv_mv = short_c_batt_items[22].value;
-	chip->short_c_batt.dyna2_delta_dv_mv = short_c_batt_items[23].value;
-
-	chip->short_c_batt.is_recheck_on = short_c_batt_items[24].value;
-	chip->short_c_batt.is_switch_on = short_c_batt_items[25].value;
-	chip->short_c_batt.is_feature_sw_on = short_c_batt_items[26].value;
-
-err:
-	kfree(buf);
-	return 0;
-}
-
-static bool oppo_is_algorithm_parameters_valid(struct oppo_chg_chip *chip)
-{
-	if (chip->short_c_batt.batt_chging_cycle_threshold < 1
-			|| chip->short_c_batt.batt_chging_cycles < 0
-			|| chip->short_c_batt.cv_timer1 < 1
-			|| chip->short_c_batt.cv_timer1 > chip->limits.max_chg_time_sec
-			|| chip->short_c_batt.full_timer2 < 1
-			|| chip->short_c_batt.full_timer2 > chip->limits.max_chg_time_sec
-			|| chip->short_c_batt.full_timer3 < 1
-			|| chip->short_c_batt.full_timer3 > chip->limits.max_chg_time_sec
-			|| chip->short_c_batt.full_timer4 < 1
-			|| chip->short_c_batt.full_timer4 > chip->limits.max_chg_time_sec
-			|| chip->short_c_batt.full_timer5 < 1
-			|| chip->short_c_batt.full_timer5 > chip->limits.max_chg_time_sec
-			|| chip->short_c_batt.cool_temp_rbatt < 1
-			|| chip->short_c_batt.little_cool_temp_rbatt < 1
-			|| chip->short_c_batt.normal_temp_rbatt < 1
-			|| chip->short_c_batt.full_delta_vbatt1_mv < 1
-			|| chip->short_c_batt.full_delta_vbatt2_mv < 1
-			|| chip->short_c_batt.ex2_lower_ibatt_ma < 1
-			|| chip->short_c_batt.ex2_lower_ibatt_ma > 2000
-			|| chip->short_c_batt.ex2_low_ibatt_ma < 1
-			|| chip->short_c_batt.ex2_low_ibatt_ma > 2000
-			|| chip->short_c_batt.ex2_high_ibatt_ma < 1
-			|| chip->short_c_batt.ex2_high_ibatt_ma > 2000
-			|| chip->short_c_batt.ex2_lower_ibatt_count < 1
-			|| chip->short_c_batt.ex2_low_ibatt_count < 1
-			|| chip->short_c_batt.ex2_high_ibatt_count < 1
-			|| chip->short_c_batt.dyna1_delta_dv_mv < 1
-			|| chip->short_c_batt.dyna2_delta_dv_mv < 1) {
-		return false;
-	}
-
-	return true;
-}
-
-/* return < 0 for error, return >= 0 for OK */
-/* err_code1:T1,T2,-1,-1,-1
- * err_code2:T1,Tn,VBAT1,VBAT2,TIMER3_COUNTS
- * err_code3:T1,Tn,VBAT1,VBAT2,TIMER4_COUNTS
- */
-static int oppo_short_c_batt_write_err_code(int err_code,
-		int temp1,int temp2, int vbatt1_mv, int vbatt2_mv, int timer_counts)
-{
-	struct file *fp;
-	mm_segment_t old_fs;
-	loff_t pos;
-	ssize_t len;
-	char buf[256] = {'\0'};
-	char buf_log[256] = {'\0'};
-
-	fp = filp_open(ERR_CODE_FILE, O_RDWR | O_CREAT, 0644);
-	if (IS_ERR(fp)) {
-		chg_err("create %s file error\n", ERR_CODE_FILE);
-		return -1;
-	}
-
-	/*add ",#" and the end of the string for userspace*/
-	sprintf(buf, "err_code%d:%d,%d,%d,%d,%d,#", err_code,
-			temp1, temp2, vbatt1_mv, vbatt2_mv, timer_counts);
-
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
-	pos = 0;
-	len = vfs_write(fp, buf, strlen(buf), &pos);
-	if (len < 0)
-		chg_err("write %s file error\n", ERR_CODE_FILE);
-
-	pos = 0;
-	vfs_read(fp, buf_log, sizeof(buf), &pos);
-	chg_err("%s\n", buf_log);
-
-	filp_close(fp, NULL);
-	set_fs(old_fs);
-
-	return len;
+	dev_warn_ratelimited(chip->dev,
+		"battery short check %d: temp=%d/%d voltage=%d/%d mV elapsed=%d s\n",
+		code, temp1, temp2, mv1, mv2, seconds);
 }
 
 #define INVALID_CODE								INVALID_DATA
@@ -549,104 +179,13 @@ static int oppo_short_c_batt_write_err_code(int err_code,
 #define EXIT_CODE__NOT_OVER_RBATT					100
 #define EXIT_CODE__TIMER3_OVERFLOW_INFO			101
 
-/* exit_code1:T1,Tn,VBAT1,VBAT2 */
-static int oppo_short_c_batt_write_exit_code(int exit_code,
-		int temp1, int temp2, int vbatt1, int vbatt2)
+static void oppo_short_log_exit(int code, int temp1, int temp2, int vbatt1, int vbatt2)
 {
-	struct file *fp;
-	mm_segment_t old_fs;
-	loff_t pos;
-	ssize_t len;
-	char buf[256] = {'\0'};
-	char buf_log[256] = {'\0'};
-
-	fp = filp_open(EXIT_CODE_FILE, O_RDWR | O_CREAT, 0644);
-	if (IS_ERR(fp)) {
-		chg_err("create %s file error\n", EXIT_CODE_FILE);
-		return -1;
-	}
-
-	/*add ",#" and the end of the string for userspace*/
-	sprintf(buf, "exit_code%d:%d,%d,%d,%d,#", exit_code, temp1, temp2, vbatt1, vbatt2);
-
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
-	pos = 0;
-	len = vfs_write(fp, buf, strlen(buf), &pos);
-	if (len < 0)
-		chg_err("write %s file error\n", EXIT_CODE_FILE);
-
-	pos = 0;
-	vfs_read(fp, buf_log, sizeof(buf), &pos);
-	chg_err("%s\n", buf_log);
-
-	filp_close(fp, NULL);
-	set_fs(old_fs);
-
-	return len;
+	pr_debug("battery short check exit %d: temp=%d/%d readings=%d/%d\n",
+		 code, temp1, temp2, vbatt1, vbatt2);
 }
 
-static int oppo_short_c_batt_write_chg_data(int current_ma, int volt_mv,
-		int lower_count, int low_count, int high_count)
-{
-	struct file *fp;
-	mm_segment_t old_fs;
-	loff_t pos;
-	ssize_t len;
-	char buf[256] = {'\0'};
-	char buf_log[256] = {'\0'};
-	static int pre_lower_count = -1;
-	static int pre_low_count = -1;
-	static int pre_high_count = -1;
-
-	fp = filp_open(CHG_DATA_FILE, O_RDWR | O_CREAT, 0644);
-	if (IS_ERR(fp)) {
-		chg_err("create %s file error\n", CHG_DATA_FILE);
-		return -1;
-	}
-
-	/*add ",#" and the end of the string for userspace*/
-	sprintf(buf, "chg_data:%d,%d,%d,%d,%d,#", current_ma, volt_mv,
-			lower_count, low_count, high_count);
-
-	old_fs = get_fs();
-	set_fs(KERNEL_DS);
-	pos = 0;
-	len = vfs_write(fp, buf, strlen(buf), &pos);
-	if (len < 0)
-		chg_err("write %s file error\n", CHG_DATA_FILE);
-
-	pos = 0;
-	vfs_read(fp, buf_log, sizeof(buf), &pos);
-	if (pre_lower_count != lower_count || pre_low_count != low_count
-			|| pre_high_count != high_count) {
-		short_debug("%s\n", buf_log);
-		pre_lower_count = lower_count;
-		pre_low_count = low_count;
-		pre_high_count = high_count;
-	}
-
-	filp_close(fp, NULL);
-	set_fs(old_fs);
-
-	return len;
-}
-
-#define SHORT_C_BATT_UPDATE_RESET		0
-#define SHORT_C_BATT_UPDATE_PARM		1
-#define SHORT_C_BATT_CLR_ERR_CODE	2
-#define SHORT_C_BATT_DEBUG_ON			98
-void oppo_short_c_batt_update_change(struct oppo_chg_chip *chip, int update_value)
-{
-	if (update_value == SHORT_C_BATT_UPDATE_PARM)
-		oppo_short_c_batt_read_file(chip);
-	else if (update_value == SHORT_C_BATT_CLR_ERR_CODE)
-		oppo_short_c_batt_write_err_code(0, 0, 0, 0, 0, 0);
-	else if (update_value == SHORT_C_BATT_DEBUG_ON)
-		short_d_on = true;
-}
-
-/* when get 10 valid vbatt, return avg_vbatt_mv, or return 0 */
+/* Use the highest voltage in a window of 30 low-current samples. */
 static int oppo_short_c_batt_get_average_vbatt_mv(struct oppo_chg_chip *chip, bool reset)
 {
 	static int valid_vbatt_count = 0;
@@ -669,17 +208,6 @@ static int oppo_short_c_batt_get_average_vbatt_mv(struct oppo_chg_chip *chip, bo
 			buf[valid_vbatt_count] = chip->batt_volt;
 		valid_vbatt_count++;
 	}
-#if 0
-	if (valid_vbatt_count == ARRAY_SIZE(buf)) {
-		avg_vbatt_mv = 0;
-		sort(buf, ARRAY_SIZE(buf), sizeof(buf[0]), oppo_cmpint, NULL);
-		for (i = 3; i < ARRAY_SIZE(buf) - 3; i++)
-			avg_vbatt_mv = avg_vbatt_mv + buf[i];
-		valid_vbatt_count = 0;
-	}
-
-	return avg_vbatt_mv / 4;
-#else
 	/* 2017-12-18 use the max value instead of avg value */
 	if (valid_vbatt_count == ARRAY_SIZE(buf)) {
 		avg_vbatt_mv = 0;
@@ -689,80 +217,9 @@ static int oppo_short_c_batt_get_average_vbatt_mv(struct oppo_chg_chip *chip, bo
 	}
 
 	return avg_vbatt_mv;
-#endif
 }
-
-
-
-#define D_SHORTC_HW_CNT				3
-void oppo_chg_short_c_hw_check(struct oppo_chg_chip *chip)
-{
-        static int short_c_hw_check_counts = 0;
-        bool shortc_gpio_status = true;
-
-        if (!chip || !chip->chg_ops->get_shortc_hw_gpio_status) {
-                return;
-        }
-
-        shortc_gpio_status = chip->short_c_batt.shortc_gpio_status;
-
-	if (chip->chg_ops->get_shortc_hw_gpio_status(chip) == 0) {
-		short_c_hw_check_counts ++;
-        chg_debug("[Shortc_HW] shorc_HW gpio low, count = %d, status = %d\n",
-			short_c_hw_check_counts, chip->short_c_batt.shortc_gpio_status);
-		if(short_c_hw_check_counts >= D_SHORTC_HW_CNT){	
-			short_c_hw_check_counts = 0;	
-			chip->short_c_batt.shortc_gpio_status = 0;
-		}
-	} else {
-		short_c_hw_check_counts = 0;
-		chip->short_c_batt.shortc_gpio_status = 1;
-	}
-
-	if (chip->short_c_batt.is_feature_hw_on == SHORT_C_BATT_FEATURE_HW_STATUS__OFF) {
-		return;
-	}
-
-	if(chip->charger_exist && (shortc_gpio_status != chip->short_c_batt.shortc_gpio_status)) {
-	 	if (oppo_vooc_get_fastchg_started() == true) {
-            oppo_chg_set_chargerid_switch_val(0);
-            oppo_short_check_fast_to_normal(chip);
-            oppo_vooc_switch_mode(NORMAL_CHARGER_MODE);
-        }
-		oppo_chg_turn_on_charging(chip);
-		chg_debug("[Shortc_HW] shorc_HW gpio status changed! gpio_stat_pre = %d, gpio_stat = %d\n", 
-			shortc_gpio_status, chip->short_c_batt.shortc_gpio_status);
-	}
-}
-
-void oppo_chg_short_c_ic_check(struct oppo_chg_chip *chip)
-{
-	bool short_ic_otp_st = true;
-
-	if (!chip) {
-			return;
-	}
-
-	short_ic_otp_st = chip->short_c_batt.ic_short_otp_st;
-	chip->short_c_batt.ic_short_otp_st = oppo_short_ic_otp_check();
-
-	if (chip->short_c_batt.is_feature_hw_on == SHORT_C_BATT_FEATURE_HW_STATUS__OFF) {
-		return;
-	}
-
-	if (chip->charger_exist && (short_ic_otp_st != chip->short_c_batt.ic_short_otp_st)) {
-	 	if (oppo_vooc_get_fastchg_started() == true) {
-            oppo_chg_set_chargerid_switch_val(0);
-            oppo_vooc_switch_mode(NORMAL_CHARGER_MODE);
-        }
-		oppo_chg_turn_on_charging(chip);
-		chg_debug("[Shortc_ic] oppo_shorc_ic status changed! ic_otp_pre = %d, ic_otp = %d\n",
-			short_ic_otp_st, chip->short_c_batt.ic_short_otp_st);
-	}
-}	
 
 #define INPUT_LIMIT_MA_THRESHOLD	900
-//#define CV_VBATT_MV_THRESHOLD	4350
 #define CV_IBATT_MA_THRESHOLD		300
 #define CV_PRE_CHECK_COUNT		5
 #define CV_DELTA_IBATT_COUNT		10
@@ -777,11 +234,50 @@ void oppo_chg_short_c_ic_check(struct oppo_chg_chip *chip)
 #define WARM_TEMP_THRESHOLD		430
 #define DELTA_TEMP_THRESHOLD		50
 
-//#define FULL_TIMER2_30MIN_COUNT	360 //1800/5
-//#define FULL_TIMER3_20MIN_COUNT	240 //1200/5
-//#define FULL_TIMER4_40MIN_COUNT	480 //2400/5
-
 #define INVALID_TEMP				INVALID_DATA
+
+/*
+ * OppoPowerMonitor maintained four rolling five-sample averages for the
+ * two post-charge timers and the two temperature bands. Keep observations
+ * for this battery in RAM and discard stale bands after 30 days.
+ */
+static void oppo_short_check_voltage_drop(struct oppo_chg_chip *chip,
+					  bool second_timer, int temp1,
+					  int initial_mv, int final_mv)
+{
+	struct short_c_batt_data *state = &chip->short_c_batt;
+	bool warm = chip->temperature > COOL_TEMP_THRESHOLD;
+	struct short_c_voltage_history *hist = &state->history[warm][second_timer];
+	int limit = second_timer ? state->full_delta_vbatt2_mv : state->full_delta_vbatt1_mv;
+	int margin = second_timer ? 8 : 4;
+	int drop = initial_mv - final_mv;
+	time64_t now = ktime_get_boottime_seconds();
+	unsigned int i;
+	int sum = 0;
+
+	if (now - state->history_updated[warm] > 30LL * 24 * 60 * 60)
+		memset(state->history[warm], 0, sizeof(state->history[warm]));
+
+	for (i = 0; i < hist->count; i++)
+		sum += hist->samples[i];
+
+	if (hist->count && drop > limit && drop - sum / (int)hist->count > margin) {
+		state->err_code = second_timer ? SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE5 :
+						SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE4;
+		oppo_short_log_fault(chip, state->err_code, temp1, chip->temperature,
+				     initial_mv, final_mv, INVALID_CODE);
+		return;
+	}
+
+	if (drop < 0 || state->err_code != SHORT_C_BATT_STATUS__NORMAL)
+		return;
+
+	hist->samples[hist->next] = drop;
+	hist->next = (hist->next + 1) % ARRAY_SIZE(hist->samples);
+	if (hist->count < ARRAY_SIZE(hist->samples))
+		hist->count++;
+	state->history_updated[warm] = now;
+}
 
 void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 {
@@ -811,10 +307,8 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 	static int pre_icharging = 0;
 	static bool exit_check_status = false;
 
-	static int data_mounted_count = 0;
-
-	oppo_chg_short_c_hw_check(chip);
-	oppo_chg_short_c_ic_check(chip);
+	if (!chip || !chip->chg_ops)
+		return;
 
 	if (chip->short_c_batt.short_c_bat_cv_mv == -EINVAL
 			|| chip->limits.short_c_bat_vfloat_mv == -EINVAL
@@ -827,43 +321,12 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		goto cv_reset;
 	}
 
-	if (chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP) {
-		if (oppo_is_power_off_chg(chip) == true) {
-			data_mounted_count++;
-			if (data_mounted_count < 30 && oppo_short_c_batt_data_is_mounted() == true) {//3min
-				oppo_short_c_batt_read_file(chip);
-				data_mounted_count = 30;
-			}
-			if (data_mounted_count > 30)
-				data_mounted_count = 30;
-		} else if (oppo_is_normal_boot(chip) == false) {
-			chg_err("oppo_is_normal_boot[false]\n");
-			return;
-		}
-	}
-
-	if (chip->charger_type == POWER_SUPPLY_TYPE_UNKNOWN
-			&& chip->short_c_batt.is_recheck_on != 0) {
-		if (chip->short_c_batt.err_code != 0) {
-			chg_err("clear errcode\n");
-			chip->short_c_batt.err_code = 0;
-		}
-	}
-
-	if (chip->short_c_batt.update_change == SHORT_C_BATT_UPDATE_PARM) {
-		chip->short_c_batt.update_change = SHORT_C_BATT_UPDATE_RESET;
-		/*bootup phone and algorithm parameters change, userspace will set update_change
-		 *to 1, if is_recheck_on==1 we need to reset err_code for userspace to count err_codes
-		 */
-		if (chip->short_c_batt.is_recheck_on != 0) {
-			chg_err("clear errcode\n");
-			chip->short_c_batt.err_code = 0;
-		}
-		goto cv_reset;
-	}
+	if (chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP &&
+	    !qpnp_is_power_off_charging() && chip->boot_mode != MSM_BOOT_MODE__NORMAL)
+		return;
 
 	if (chip->charger_type != POWER_SUPPLY_TYPE_USB_DCP) {
-		short_debug("chip->charger_type != POWER_SUPPLY_TYPE_USB_DCP\n");
+		pr_debug("chip->charger_type != POWER_SUPPLY_TYPE_USB_DCP\n");
 		goto exit_check_reset;
 	}
 
@@ -872,15 +335,9 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		goto cv_reset;
 	}
 
-	/* check algorithm parameters */
-	if (oppo_is_algorithm_parameters_valid(chip) == false) {
-		chg_err("invalid parameters\n");
-		goto cv_reset;
-	}
-
 	if ((chip->chg_ops->get_dyna_aicl_result)
 			&& (chip->chg_ops->get_dyna_aicl_result(chip) < INPUT_LIMIT_MA_THRESHOLD)) {
-		short_debug("get_dyna_aicl_result[%d]\n", chip->chg_ops->get_dyna_aicl_result(chip));
+		pr_debug("get_dyna_aicl_result[%d]\n", chip->chg_ops->get_dyna_aicl_result(chip));
 		goto cv_reset;
 	}
 
@@ -896,19 +353,18 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 			|| (chip->short_c_batt.err_code == SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE4
 				&& chip->batt_full != true) //set errcode4 at the 1st time, need to check errcode3
 			|| chip->short_c_batt.err_code == SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE5) {
-		chg_err("exit_check, errcode[%d]\n", chip->short_c_batt.err_code);
-		short_debug("exit_check, errcode[%d]\n", chip->short_c_batt.err_code);
+		pr_debug("exit_check, errcode[%d]\n", chip->short_c_batt.err_code);
 		exit_check_status = true;
 		return;
 	}
 
 	if (chip->temperature <= LITTLE_COLD_TEMP_THRESHOLD || chip->temperature > WARM_TEMP_THRESHOLD) {//0~45
-		short_debug("temperature[%d]\n", chip->temperature);
+		pr_debug("temperature[%d]\n", chip->temperature);
 		if (oppo_short_c_batt_get_cv_status(chip) == true) {
-			oppo_short_c_batt_write_exit_code(EXIT_CODE__EX5_OUT_OF_TEMP_0_45,
+			oppo_short_log_exit(EXIT_CODE__EX5_OUT_OF_TEMP_0_45,
 					INVALID_CODE, chip->temperature, INVALID_CODE, INVALID_CODE);
-			chg_err("don't exit_check, temperature[%d]\n", chip->temperature);
-			short_debug("don't exit_check, out of temp\n");
+			pr_debug("don't exit_check, temperature[%d]\n", chip->temperature);
+			pr_debug("don't exit_check, out of temp\n");
 			goto cv_reset;
 		} else {
 			goto cv_reset;
@@ -916,8 +372,7 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 	}
 
 	if (chip->short_c_batt.in_idle == false) {
-		short_debug("don't exit_check, idle false\n");
-		chg_err("don't exit_check, idle false\n");
+		pr_debug("don't exit_check, idle false\n");
 		goto cv_reset;
 	}
 
@@ -936,31 +391,28 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		else
 			full_over_50ma_count = 0;
 
-		oppo_short_c_batt_write_chg_data(chip->icharging, chip->batt_volt,
-				full_over_10ma_count, full_over_20ma_count, full_over_50ma_count);
-
 		if (full_over_10ma_count >= chip->short_c_batt.ex2_lower_ibatt_count) {
-			oppo_short_c_batt_write_exit_code(EXIT_CODE__EX2_OVER_LOWER_IBATT,
+			oppo_short_log_exit(EXIT_CODE__EX2_OVER_LOWER_IBATT,
 					INVALID_CODE, INVALID_CODE, INVALID_CODE, INVALID_CODE);
-			chg_err("don't exit_check, over [%d]mA [%d]times\n",
+			pr_debug("don't exit_check, over [%d]mA [%d]times\n",
 					chip->short_c_batt.ex2_lower_ibatt_ma, chip->short_c_batt.ex2_lower_ibatt_count);
-			short_debug("don't exit_check, full_over_10ma_count[%d]\n", full_over_10ma_count);
+			pr_debug("don't exit_check, full_over_10ma_count[%d]\n", full_over_10ma_count);
 			goto cv_reset;
 		}
 		if (full_over_20ma_count >= chip->short_c_batt.ex2_low_ibatt_count) {
-			oppo_short_c_batt_write_exit_code(EXIT_CODE__EX2_OVER_LOW_IBATT,
+			oppo_short_log_exit(EXIT_CODE__EX2_OVER_LOW_IBATT,
 					INVALID_CODE, INVALID_CODE, INVALID_CODE, INVALID_CODE);
-			chg_err("don't exit_check, over [%d]mA [%d]times\n",
+			pr_debug("don't exit_check, over [%d]mA [%d]times\n",
 					chip->short_c_batt.ex2_low_ibatt_ma, chip->short_c_batt.ex2_low_ibatt_count);
-			short_debug("don't exit_check, full_over_20ma_count[%d]\n", full_over_20ma_count);
+			pr_debug("don't exit_check, full_over_20ma_count[%d]\n", full_over_20ma_count);
 			goto cv_reset;
 		}
 		if (full_over_50ma_count >= chip->short_c_batt.ex2_high_ibatt_count) {
-			oppo_short_c_batt_write_exit_code(EXIT_CODE__EX2_OVER_HIGH_IBATT,
+			oppo_short_log_exit(EXIT_CODE__EX2_OVER_HIGH_IBATT,
 					INVALID_CODE, INVALID_CODE, INVALID_CODE, INVALID_CODE);
-			chg_err("don't exit_check, over [%d]mA [%d]times\n",
+			pr_debug("don't exit_check, over [%d]mA [%d]times\n",
 					chip->short_c_batt.ex2_high_ibatt_ma, chip->short_c_batt.ex2_high_ibatt_count);
-			short_debug("don't exit_check, full_over_50ma_count[%d]\n", full_over_50ma_count);
+			pr_debug("don't exit_check, full_over_50ma_count[%d]\n", full_over_50ma_count);
 			goto cv_reset;
 		}
 
@@ -968,7 +420,7 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		full_timer5_count++;
 		/* timer5 not overflow */
 		if (full_timer5_count <= chip->short_c_batt.full_timer5) {
-			short_debug("full_timer5_count[%d]\n", full_timer5_count);
+			pr_debug("full_timer5_count[%d]\n", full_timer5_count);
 			oppo_short_c_batt_set_disable_rechg(chip, true);
 			oppo_short_c_batt_get_average_vbatt_mv(chip, true);//reset
 			return;
@@ -978,7 +430,7 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 				&& full_timer5_count < chip->short_c_batt.full_timer5 + 2) {
 			full_timer5_count = chip->short_c_batt.full_timer5;
 			full_vbatt_2 = oppo_short_c_batt_get_average_vbatt_mv(chip, false);
-			short_debug("full_timer5_count overflow, full_vbatt_2[%d]\n", full_vbatt_2);
+			pr_debug("full_timer5_count overflow, full_vbatt_2[%d]\n", full_vbatt_2);
 			if (full_vbatt_2 > 0 && chip->limits.iterm_ma != 0) {
 				full_timer5_count = chip->short_c_batt.full_timer5 + 2;//goto the next step
 				if (cv_avg_vbatt > chip->short_c_batt.short_c_bat_cv_mv + 1000
@@ -998,18 +450,18 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 					if (rbatt > chip->short_c_batt.normal_temp_rbatt)
 						exit_check_status = true;
 				}
-				short_debug("cv_avg_vbatt[%d], full_vbatt_2[%d], rbatt[%d]\n", cv_avg_vbatt, full_vbatt_2, rbatt);
+				pr_debug("cv_avg_vbatt[%d], full_vbatt_2[%d], rbatt[%d]\n", cv_avg_vbatt, full_vbatt_2, rbatt);
 				if (exit_check_status == true) {
-					oppo_short_c_batt_write_exit_code(EXIT_CODE__OVER_RBATT,
+					oppo_short_log_exit(EXIT_CODE__OVER_RBATT,
 							chip->temperature, chip->temperature, full_vbatt_2, rbatt);
-					chg_err("exit_check, temp [%d] full_vbatt_2[%d] rbatt[%d]\n",
+					pr_debug("exit_check, temp [%d] full_vbatt_2[%d] rbatt[%d]\n",
 							chip->temperature, full_vbatt_2, rbatt);
-					short_debug("exit_check, rbatt[%d]\n", rbatt);
+					pr_debug("exit_check, rbatt[%d]\n", rbatt);
 					return;
 				} else {
-					oppo_short_c_batt_write_exit_code(EXIT_CODE__NOT_OVER_RBATT,
+					oppo_short_log_exit(EXIT_CODE__NOT_OVER_RBATT,
 							chip->temperature, chip->temperature, full_vbatt_2, rbatt);
-					short_debug("exit_code: EXIT_CODE__NOT_OVER_RBATT\n");
+					pr_debug("exit_code: EXIT_CODE__NOT_OVER_RBATT\n");
 				}
 			}
 			return;
@@ -1019,7 +471,7 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		full_timer2_count++;
 		/* timer2 not overflow */
 		if (full_timer2_count <= chip->short_c_batt.full_timer2) {
-			short_debug("full_timer2_count[%d]\n", full_timer2_count);
+			pr_debug("full_timer2_count[%d]\n", full_timer2_count);
 			oppo_short_c_batt_get_average_vbatt_mv(chip, true);//reset
 			return;
 		}
@@ -1028,12 +480,12 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 				&& full_timer2_count < chip->short_c_batt.full_timer2 + 2) {
 			full_timer2_count = chip->short_c_batt.full_timer2;
 			full_vbatt_n = oppo_short_c_batt_get_average_vbatt_mv(chip, false);
-			short_debug("full_timer2_count overflow, full_vbatt_1[%d]\n", full_vbatt_n);
+			pr_debug("full_timer2_count overflow, full_vbatt_1[%d]\n", full_vbatt_n);
 			if (full_vbatt_n > 0 && full_vbatt1 == 0) {
 				full_timer2_count = chip->short_c_batt.full_timer2 + 2;//goto the next step
 				full_vbatt1 = full_vbatt_n;
 				full_temp1 = chip->temperature;
-				chg_err("full_vbatt1[%d], full_temp1[%d]\n", full_vbatt1, full_temp1);
+				pr_debug("full_vbatt1[%d], full_temp1[%d]\n", full_vbatt1, full_temp1);
 			}
 			return;
 		}
@@ -1042,13 +494,13 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		full_timer3_count++;
 		/* timer3 not overflow */
 		if (full_timer3_count <= chip->short_c_batt.full_timer3) {
-			short_debug("full_timer3_count[%d]\n", full_timer3_count);
+			pr_debug("full_timer3_count[%d]\n", full_timer3_count);
 			oppo_short_c_batt_get_average_vbatt_mv(chip, true);//reset
 			if (full_temp1 != INVALID_TEMP && abs(full_temp1 - chip->temperature) > DELTA_TEMP_THRESHOLD) {
-				oppo_short_c_batt_write_exit_code(EXIT_CODE__OVER_DELTA_TEMP_IN_TIMER3,
+				oppo_short_log_exit(EXIT_CODE__OVER_DELTA_TEMP_IN_TIMER3,
 					full_temp1, chip->temperature, INVALID_CODE, INVALID_CODE);
-				chg_err("don't exit_check, temperature[%d]\n", chip->temperature);
-				short_debug("don't exit_check, T1[%d], T2[%d]\n", full_temp1, chip->temperature);
+				pr_debug("don't exit_check, temperature[%d]\n", chip->temperature);
+				pr_debug("don't exit_check, T1[%d], T2[%d]\n", full_temp1, chip->temperature);
 				goto cv_reset;
 			}
 			return;
@@ -1057,51 +509,25 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		if (full_timer3_count > chip->short_c_batt.full_timer3
 				&& full_timer3_count < chip->short_c_batt.full_timer3 + 3) {
 			full_vbatt_n = oppo_short_c_batt_get_average_vbatt_mv(chip, false);
-			short_debug("full_timer3_count overflow, full_vbatt_n[%d]\n", full_vbatt_n);
+			pr_debug("full_timer3_count overflow, full_vbatt_n[%d]\n", full_vbatt_n);
 			if (full_vbatt_n > 0 && full_vbatt1 > 0) {
 				if (full_timer3_count == chip->short_c_batt.full_timer3 + 1) {
-					if ((chip->short_c_batt.batt_chging_cycles < chip->short_c_batt.batt_chging_cycle_threshold)
+					if ((chip->batt_cc >= 0 && chip->batt_cc < chip->short_c_batt.batt_chging_cycle_threshold)
 							&& (full_vbatt1 - full_vbatt_n > chip->short_c_batt.full_delta_vbatt1_mv)) {
 						//set err_code2;
-						short_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__FULL_ERR_CODE2);
+						pr_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__FULL_ERR_CODE2);
 						chip->short_c_batt.err_code = SHORT_C_BATT_STATUS__FULL_ERR_CODE2;
-						oppo_short_c_batt_write_err_code(chip->short_c_batt.err_code, full_temp1,
+						oppo_short_log_fault(chip, chip->short_c_batt.err_code, full_temp1,
 								chip->temperature, full_vbatt1, full_vbatt_n, full_timer3_count * 5);
 					}
 				}
-				/* dynamic */
 				if (full_timer3_count == chip->short_c_batt.full_timer3 + 2) {
-					full_timer3_count = chip->short_c_batt.full_timer3 + 3;//goto the next step
-					if (chip->temperature <= COOL_TEMP_THRESHOLD) {//2~12
-						if (chip->short_c_batt.dyna1_low_avg_dv_mv != INVALID_DATA
-								&& chip->short_c_batt.dyna1_low_avg_dv_mv >= 0) {
-							if ((full_vbatt1 - full_vbatt_n - chip->short_c_batt.dyna1_low_avg_dv_mv > chip->short_c_batt.dyna1_delta_dv_mv)
-									&& (full_vbatt1 - full_vbatt_n > chip->short_c_batt.full_delta_vbatt1_mv)) {
-								//set err_code4;
-								short_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE4);
-								chip->short_c_batt.err_code = SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE4;
-								oppo_short_c_batt_write_err_code(chip->short_c_batt.err_code, full_temp1,
-										chip->temperature, full_vbatt1, full_vbatt_n, INVALID_CODE);
-							}
-						}
-					} else {//12~43
-						if (chip->short_c_batt.dyna1_high_avg_dv_mv != INVALID_DATA
-								&& chip->short_c_batt.dyna1_high_avg_dv_mv >= 0) {
-							if ((full_vbatt1 - full_vbatt_n - chip->short_c_batt.dyna1_high_avg_dv_mv > chip->short_c_batt.dyna1_delta_dv_mv)
-									&& (full_vbatt1 - full_vbatt_n > chip->short_c_batt.full_delta_vbatt1_mv)) {
-								//set err_code4;
-								short_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE4);
-								chip->short_c_batt.err_code = SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE4;
-								oppo_short_c_batt_write_err_code(chip->short_c_batt.err_code, full_temp1,
-										chip->temperature, full_vbatt1, full_vbatt_n, INVALID_CODE);
-							}
-						}
-					}
-					if (chip->short_c_batt.err_code != SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE4) {
-						short_debug("exit_code, EXIT_CODE__TIMER3_OVERFLOW_INFO\n");
-						oppo_short_c_batt_write_exit_code(EXIT_CODE__TIMER3_OVERFLOW_INFO,
-								full_temp1, chip->temperature, full_vbatt1, full_vbatt_n);
-					}
+					full_timer3_count++;
+					oppo_short_check_voltage_drop(chip, false, full_temp1,
+								      full_vbatt1, full_vbatt_n);
+					oppo_short_log_exit(EXIT_CODE__TIMER3_OVERFLOW_INFO,
+							    full_temp1, chip->temperature,
+							    full_vbatt1, full_vbatt_n);
 				}
 			} else {
 				full_timer3_count = chip->short_c_batt.full_timer3;
@@ -1113,13 +539,13 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		full_timer4_count++;
 		/* timer4 not overflow */
 		if (full_timer4_count <= chip->short_c_batt.full_timer4) {
-			short_debug("full_timer4_count[%d]\n", full_timer4_count);
+			pr_debug("full_timer4_count[%d]\n", full_timer4_count);
 			oppo_short_c_batt_get_average_vbatt_mv(chip, true);//reset
 			if (full_temp1 != INVALID_TEMP && abs(full_temp1 - chip->temperature) > DELTA_TEMP_THRESHOLD) {
-				oppo_short_c_batt_write_exit_code(EXIT_CODE__OVER_DELTA_TEMP_IN_TIMER4,
+				oppo_short_log_exit(EXIT_CODE__OVER_DELTA_TEMP_IN_TIMER4,
 						full_temp1, chip->temperature, INVALID_CODE, INVALID_CODE);
-				chg_err("don't exit_check, temperature[%d]\n", chip->temperature);
-				short_debug("don't exit_check, T1[%d], T2[%d]\n", full_temp1, chip->temperature);
+				pr_debug("don't exit_check, temperature[%d]\n", chip->temperature);
+				pr_debug("don't exit_check, T1[%d], T2[%d]\n", full_temp1, chip->temperature);
 				goto cv_reset;
 			}
 			return;
@@ -1128,54 +554,25 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 		if (full_timer4_count > chip->short_c_batt.full_timer4
 				&& full_timer4_count < chip->short_c_batt.full_timer4 + 3) {
 			full_vbatt_n = oppo_short_c_batt_get_average_vbatt_mv(chip, false);
-			short_debug("full_timer4_count overflow, full_vbatt_n[%d]\n", full_vbatt_n);
+			pr_debug("full_timer4_count overflow, full_vbatt_n[%d]\n", full_vbatt_n);
 			if (full_vbatt_n > 0 && full_vbatt1 > 0) {
 				if (full_timer4_count == chip->short_c_batt.full_timer4 + 1) {
-					if ((chip->short_c_batt.batt_chging_cycles < chip->short_c_batt.batt_chging_cycle_threshold)
+					if ((chip->batt_cc >= 0 && chip->batt_cc < chip->short_c_batt.batt_chging_cycle_threshold)
 							&& (full_vbatt1 - full_vbatt_n > chip->short_c_batt.full_delta_vbatt2_mv)) {
 						//set err_code3;
-						short_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__FULL_ERR_CODE3);
+						pr_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__FULL_ERR_CODE3);
 						chip->short_c_batt.err_code = SHORT_C_BATT_STATUS__FULL_ERR_CODE3;
-						oppo_short_c_batt_write_err_code(chip->short_c_batt.err_code, full_temp1,
+						oppo_short_log_fault(chip, chip->short_c_batt.err_code, full_temp1,
 								chip->temperature, full_vbatt1, full_vbatt_n, full_timer4_count * 5);
 					}
 				}
-				/* dynamic */
 				if (full_timer4_count == chip->short_c_batt.full_timer4 + 2) {
-					full_timer4_count = chip->short_c_batt.full_timer4 + 3;//goto the next step
-					if (chip->temperature <= COOL_TEMP_THRESHOLD) {//2~12
-						if (chip->short_c_batt.dyna2_low_avg_dv_mv != INVALID_DATA
-								&& chip->short_c_batt.dyna2_low_avg_dv_mv >= 0) {
-							if ((full_vbatt1 - full_vbatt_n - chip->short_c_batt.dyna2_low_avg_dv_mv > chip->short_c_batt.dyna2_delta_dv_mv)
-									&& (full_vbatt1 - full_vbatt_n > chip->short_c_batt.full_delta_vbatt2_mv)) {
-								//set err_code5;
-								short_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE5);
-								chip->short_c_batt.err_code = SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE5;
-								oppo_short_c_batt_write_err_code(chip->short_c_batt.err_code, full_temp1,
-										chip->temperature, full_vbatt1, full_vbatt_n, INVALID_CODE);
-							}
-						}
-					} else {//12~43
-						if (chip->short_c_batt.dyna2_high_avg_dv_mv != INVALID_DATA
-								&& chip->short_c_batt.dyna2_high_avg_dv_mv >= 0) {
-							if ((full_vbatt1 - full_vbatt_n - chip->short_c_batt.dyna2_high_avg_dv_mv > chip->short_c_batt.dyna2_delta_dv_mv)
-									&& (full_vbatt1 - full_vbatt_n > chip->short_c_batt.full_delta_vbatt2_mv)) {
-								//set err_code5;
-								short_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE5);
-								chip->short_c_batt.err_code = SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE5;
-								oppo_short_c_batt_write_err_code(chip->short_c_batt.err_code, full_temp1,
-										chip->temperature, full_vbatt1, full_vbatt_n, INVALID_CODE);
-							}
-						}
-					}
-					if (chip->short_c_batt.err_code != SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE5) {
-						short_debug("exit_check, EXIT_CODE__TIMER4_OVERFLOW\n");
-						oppo_short_c_batt_write_exit_code(EXIT_CODE__TIMER4_OVERFLOW,
-								full_temp1, chip->temperature, full_vbatt1, full_vbatt_n);
-					}
-					//timer4 overflow, exit check
-					exit_check_status = true;
-					return;
+					full_timer4_count++;
+					oppo_short_check_voltage_drop(chip, true, full_temp1,
+								      full_vbatt1, full_vbatt_n);
+					oppo_short_log_exit(EXIT_CODE__TIMER4_OVERFLOW,
+							    full_temp1, chip->temperature,
+							    full_vbatt1, full_vbatt_n);
 				}
 			} else {
 				full_timer4_count = chip->short_c_batt.full_timer4;
@@ -1190,11 +587,10 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 			&& (-1 * chip->icharging) < CV_IBATT_MA_THRESHOLD) {
 		cv_pre_check_count++;
 		if (chip->short_c_batt.cv_satus == false)
-			short_debug("cv_pre_check_count[%d]\n", cv_pre_check_count);
+			pr_debug("cv_pre_check_count[%d]\n", cv_pre_check_count);
 		if (cv_pre_check_count == CV_PRE_CHECK_COUNT) {
 			if (chip->short_c_batt.cv_satus == false) {
 				//reset exit code
-				oppo_short_c_batt_write_exit_code(0, 0, 0, 0, 0);
 				chip->short_c_batt.cv_satus = true;
 				cv_temp = chip->temperature;
 			}
@@ -1203,7 +599,7 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 			cv_pre_check_count = CV_PRE_CHECK_COUNT + 1;
 	} else {
 		if (chip->short_c_batt.cv_satus == false) {
-			short_debug("short_c_batt.cv_satus == false\n");
+			pr_debug("short_c_batt.cv_satus == false\n");
 			goto cv_reset;
 		}
 	}
@@ -1211,7 +607,7 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 	/* CV check */
 	if (chip->short_c_batt.cv_satus == true) {
 		cv_timer1_count++;
-		short_debug("cv_timer1_count[%d]\n", cv_timer1_count);
+		pr_debug("cv_timer1_count[%d]\n", cv_timer1_count);
 		if (chip->batt_volt <= chip->short_c_batt.short_c_bat_cv_mv
 				|| (chip->icharging < 0 && (-1 * chip->icharging) >= CV_IBATT_MA_THRESHOLD)
 				|| abs(pre_icharging - chip->icharging) >= CV_DELTA_IBATT_MA_THRESHOLD) {
@@ -1223,7 +619,7 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 			if ((-1 * chip->icharging) < chip->limits.iterm_ma + 50) {
 				cv_iterm_count++;
 				if (cv_vbatt_count < CV_VBATT_COUNT)
-					short_debug("cv_iterm_count[%d], cv_avg_vbatt[%d]\n", cv_iterm_count, cv_avg_vbatt);
+					pr_debug("cv_iterm_count[%d], cv_avg_vbatt[%d]\n", cv_iterm_count, cv_avg_vbatt);
 				if (cv_iterm_count > CV_ITERM_COUNT)
 					cv_iterm_count = CV_ITERM_COUNT;
 			} else if (cv_iterm_count < CV_ITERM_COUNT) {
@@ -1231,29 +627,21 @@ void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
 			}
 
 			if (cv_iterm_count == CV_ITERM_COUNT && cv_vbatt_count < CV_VBATT_COUNT) {
-#if 0
-				cv_avg_vbatt = cv_avg_vbatt + chip->batt_volt;
-				cv_vbatt_count++;
-				if (cv_vbatt_count == CV_VBATT_COUNT)
-					cv_avg_vbatt = cv_avg_vbatt / CV_VBATT_COUNT;
-				short_debug("cv_vbatt_count[%d], cv_avg_vbatt[%d]\n", cv_vbatt_count, cv_avg_vbatt);
-#else
 				/* 2017-12-18 use the max value instead of avg value */
 				cv_avg_vbatt = max(cv_avg_vbatt, chip->batt_volt);
 				cv_vbatt_count++;
-				short_debug("cv_vbatt_count[%d], max cv_avg_vbatt[%d]\n", cv_vbatt_count, cv_avg_vbatt);
-#endif
+				pr_debug("cv_vbatt_count[%d], max cv_avg_vbatt[%d]\n", cv_vbatt_count, cv_avg_vbatt);
 			}
 		}
 
 		if (cv_timer1_count == chip->short_c_batt.cv_timer1) {
 			//set err_code1
-			short_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__CV_ERR_CODE1);
+			pr_debug("set err_code[%d]\n", SHORT_C_BATT_STATUS__CV_ERR_CODE1);
 			chip->short_c_batt.err_code = SHORT_C_BATT_STATUS__CV_ERR_CODE1;
-			oppo_short_c_batt_write_err_code(SHORT_C_BATT_STATUS__CV_ERR_CODE1,
+			oppo_short_log_fault(chip, SHORT_C_BATT_STATUS__CV_ERR_CODE1,
 					cv_temp, chip->temperature, INVALID_CODE, INVALID_CODE, INVALID_CODE);
 			//turnoff charging
-			if (chip->short_c_batt.is_switch_on)
+			if (chip->short_c_batt.is_switch_on && chip->chg_ops->charging_disable)
 				chip->chg_ops->charging_disable(chip);
 		}
 	}
@@ -1293,6 +681,10 @@ cv_reset:
 	return;
 }
 #else /* CONFIG_OPPO_SHORT_C_BATT_CHECK */
+void oppo_short_c_batt_init(struct oppo_chg_chip *chip)
+{
+}
+
 int oppo_short_c_batt_err_code_init(void)
 {
 	return SHORT_C_BATT_STATUS__NORMAL;
@@ -1326,11 +718,6 @@ bool oppo_short_c_batt_is_disable_rechg(struct oppo_chg_chip *chip)
 bool oppo_short_c_batt_get_cv_status(struct oppo_chg_chip *chip)
 {
 	return false;
-}
-
-void oppo_short_c_batt_update_change(struct oppo_chg_chip *chip, int update_value)
-{
-	return;
 }
 
 void oppo_chg_short_c_battery_check(struct oppo_chg_chip *chip)
