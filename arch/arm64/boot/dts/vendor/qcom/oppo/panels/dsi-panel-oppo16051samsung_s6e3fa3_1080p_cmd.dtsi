@@ -100,6 +100,23 @@
         qcom,mdss-dsi-panel-status-check-mode="reg_read";
         qcom,mdss-dsi-panel-status-command = [06 01 00 01 05 00 02 0A 08];
         qcom,mdss-dsi-panel-status-command-state = "dsi_lp_mode";
+
+        cm,mdss-livedisplay-command-state = "dsi_lp_mode";
+        cm,mdss-livedisplay-hbm-on-cmd = [
+            39 01 00 00 01 00 03 f0 5a 5a
+            39 01 00 00 01 00 02 53 e0
+            39 01 00 00 01 00 03 b1 80 10
+            39 01 00 00 01 00 03 b3 01 70
+            39 01 00 00 01 00 02 f7 03
+            39 01 00 00 01 00 03 f0 a5 a5];
+        cm,mdss-livedisplay-hbm-off-cmd = [
+            39 01 00 00 01 00 03 f0 5a 5a
+            39 01 00 00 01 00 02 53 20
+            39 01 00 00 01 00 03 b1 80 10
+            39 01 00 00 01 00 03 b3 01 70
+            39 01 00 00 01 00 02 f7 03
+            39 01 00 00 01 00 03 f0 a5 a5];
+
         qcom,mdss-dsi-panel-status-value = <0x9C>;
         qcom,mdss-pan-physical-width-dimension = <68>;
         qcom,mdss-pan-physical-height-dimension = <122>;

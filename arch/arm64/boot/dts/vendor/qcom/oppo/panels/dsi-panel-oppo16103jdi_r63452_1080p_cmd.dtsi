@@ -101,6 +101,17 @@
                 qcom,mdss-dsi-panel-status-check-mode="reg_read";
                 qcom,mdss-dsi-panel-status-command = [06 01 00 01 05 00 02 0A 08];
                 qcom,mdss-dsi-panel-status-command-state = "dsi_lp_mode";
+
+                cm,mdss-livedisplay-command-state = "dsi_lp_mode";
+                cm,mdss-livedisplay-cabc-cmd = [
+                    15 01 00 00 00 00 02 53 2c
+                    15 01 00 00 00 00 02 55 00];
+                cm,mdss-livedisplay-cabc-ui-value = <1>;
+                cm,mdss-livedisplay-cabc-image-value = <2>;
+                cm,mdss-livedisplay-cabc-video-value = <2>;
+                cm,mdss-livedisplay-post-cmd = [
+                    05 01 00 00 10 00 02 29 00];
+
                 qcom,mdss-dsi-panel-status-value = <0x38>;
                 qcom,mdss-pan-physical-width-dimension = <74>;
                 qcom,mdss-pan-physical-height-dimension = <132>;
