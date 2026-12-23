@@ -3137,7 +3137,7 @@ static void msm_int_dt_parse_cap_info(struct platform_device *pdev,
 		 MICBIAS_EXT_BYP_CAP : MICBIAS_NO_EXT_BYP_CAP);
 }
 
-/* Change only the codec on this card's copy of the MI2S links. */
+/* msm_populate_dai_link_component_of_node resolves asoc-codec by name. */
 static void msm_int_configure_mi2s(struct device_node *np,
 				   struct snd_soc_dai_link *links, bool maxim)
 {
@@ -3149,16 +3149,16 @@ static void msm_int_configure_mi2s(struct device_node *np,
 
 		if (mbhc_cfg_ptr->external_hph_pa &&
 		    link->id == MSM_BACKEND_DAI_PRI_MI2S_RX) {
-			link->codec_name = "ak4376.6-0010";
+			link->codec_name = "ak4376";
 			link->codec_dai_name = "ak4376-AIF1";
 			link->init = ak4376_audrx_init;
 		} else if (nxp && link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_RX) {
-			link->codec_name = "tfa98xx.6-0036";
-			link->codec_dai_name = "tfa98xx-aif-6-36";
+			link->codec_name = "tfa98xx";
+			link->codec_dai_name = "tfa98xx-aif";
 		} else if (maxim &&
 			   (link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_RX ||
 			    link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_TX)) {
-			link->codec_name = "max98927.6-003a";
+			link->codec_name = "max98927";
 			link->codec_dai_name = "max98927-aif1";
 			if (link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_TX)
 				link->be_hw_params_fixup = maxim_be_hw_params_fixup;

@@ -1626,10 +1626,6 @@ static int tfa98xx_append_i2c_address(struct device *dev,
     int addr = i2c->addr;
     if (dai_drv && num_dai > 0)
         for(i = 0; i < num_dai; i++) {
-            snprintf(buf, 50, "%s-%x-%x",dai_drv[i].name, i2cbus,
-                addr);
-            dai_drv[i].name = tfa98xx_devm_kstrdup(dev, buf);
-
             snprintf(buf, 50, "%s-%x-%x",
                         dai_drv[i].playback.stream_name,
                         i2cbus, addr);
