@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&cam_sensor_rear_active {
+	mux { pins = "gpio48", "gpio50"; };
+	config { pins = "gpio48", "gpio50"; };
+};
+
+&cam_sensor_rear_suspend {
+	mux { pins = "gpio48", "gpio50"; };
+	config { pins = "gpio48", "gpio50"; };
+};
+
+&cam_sensor_rear2_active {
+	mux { pins = "gpio46", "gpio35"; };
+	config { pins = "gpio46", "gpio35"; };
+};
+
+&cam_sensor_rear2_suspend {
+	mux { pins = "gpio46", "gpio35"; };
+	config { pins = "gpio46", "gpio35"; };
+};
+
+&cam_sensor_front_active {
+	mux { pins = "gpio47", "gpio64", "gpio35"; };
+	config { pins = "gpio47", "gpio64", "gpio35"; };
+};
+
+&cam_sensor_front_suspend {
+	mux { pins = "gpio47", "gpio64", "gpio35"; };
+	config { pins = "gpio47", "gpio64", "gpio35"; };
+};
+
+&cci {
+	eeprom2: qcom,eeprom@2 {
+		cell-index = <2>;
+		reg = <0x2>;
+		compatible = "qcom,eeprom";
+		qcom,eeprom-name = "imx350_cat24c64";
+		position = <0x02>;
+		qcom,slave-addr = <0xa2>;
+		qcom,num-blocks = <1>;
+		qcom,i2c-freq-mode =<1>;
+		qcom,page0 = <0 0 0 0 0 0>;
+		qcom,poll0 = <0 0 0 0 0 0>;
+		qcom,saddr0 = <0xa2>;
+		qcom,mem0 = <8192 0x0000 2 0 1 0>;
+		cam_vio-supply = <&pm660_l11>;
+		qcom,cam-vreg-name = "cam_vio";
+		qcom,cam-vreg-min-voltage = <0>;
+		qcom,cam-vreg-max-voltage = <0>;
+		qcom,cam-vreg-op-mode = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_mclk1_active
+			&cam_sensor_rear2_active
+			&oppo_cam_gpio3_default>;
+		pinctrl-1 = <&cam_sensor_mclk1_suspend
+			&cam_sensor_rear2_suspend>;
+		gpios = <&pm660l_gpios 3 0>;
+		qcom,gpio-vio = <0>;
+		qcom,gpio-req-tbl-num = <0>;
+		qcom,gpio-req-tbl-flags = <0>;
+		qcom,gpio-req-tbl-label = "CAM_VIO";
+		qcom,cam-power-seq-type = "sensor_vreg";
+		qcom,cam-power-seq-val = "cam_vio";
+		qcom,cam-power-seq-cfg-val = <1>;
+		qcom,cam-power-seq-delay = <1>;
+		qcom,cci-master = <1>;
+		status = "ok";
+		clocks = <&clock_mmss MCLK1_CLK_SRC>,
+			<&clock_mmss MMSS_CAMSS_MCLK1_CLK>;
+		clock-names = "cam_src_clk", "cam_clk";
+		qcom,clock-rates = <24000000 0>;
+	};
+
+	eeprom3: qcom,eeprom@3 {
+		cell-index = <3>;
+		reg = <3>;
+		compatible = "qcom,eeprom";
+		qcom,eeprom-name = "s5k2p7sq_cat24c64";
+		position = <0x00>;
+		qcom,slave-addr = <0xa0>;
+		qcom,num-blocks = <1>;
+		qcom,i2c-freq-mode =<1>;
+		qcom,page0 = <0 0 0 0 0 0>;
+		qcom,poll0 = <0 0 0 0 0 0>;
+		qcom,saddr0 = <0xa0>;
+		qcom,mem0 = <8192 0x0000 2 0 1 0>;
+		cam_vio-supply = <&pm660_l11>;
+		qcom,cam-vreg-name = "cam_vio";
+		qcom,cam-vreg-min-voltage = <0>;
+		qcom,cam-vreg-max-voltage = <0>;
+		qcom,cam-vreg-op-mode = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_rear_active
+			&oppo_cam_gpio4_default>;
+		pinctrl-1 = <&cam_sensor_rear_suspend>;
+		gpios = <&pm660l_gpios 4 0>;
+		qcom,gpio-vio = <0>;
+		qcom,gpio-req-tbl-num = <0>;
+		qcom,gpio-req-tbl-flags = <0>;
+		qcom,gpio-req-tbl-label = "CAM_VIO";
+		qcom,cam-power-seq-type = "sensor_vreg";
+		qcom,cam-power-seq-val = "cam_vio";
+		qcom,cam-power-seq-cfg-val = <1>;
+		qcom,cam-power-seq-delay = <1>;
+		qcom,cci-master = <0>;
+		status = "ok";
+		clocks = <&clock_mmss MCLK0_CLK_SRC>,
+			<&clock_mmss MMSS_CAMSS_MCLK0_CLK>;
+		clock-names = "cam_src_clk", "cam_clk";
+		qcom,clock-rates = <24000000 0>;
+	};
+
+	eeprom5: qcom,eeprom@5 {
+		cell-index = <5>;
+		reg = <0x5>;
+		compatible = "qcom,eeprom";
+		qcom,eeprom-name = "s5k2t7sx_cat24c64";
+		position = <0x02>;
+		qcom,slave-addr = <0xa2>;
+		qcom,num-blocks = <1>;
+		qcom,i2c-freq-mode =<1>;
+		qcom,page0 = <0 0 0 0 0 0>;
+		qcom,poll0 = <0 0 0 0 0 0>;
+		qcom,saddr0 = <0xa2>;
+		qcom,mem0 = <8192 0x0000 2 0 1 0>;
+		cam_vio-supply = <&pm660_l11>;
+		qcom,cam-vreg-name = "cam_vio";
+		qcom,cam-vreg-min-voltage = <0>;
+		qcom,cam-vreg-max-voltage = <0>;
+		qcom,cam-vreg-op-mode = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_mclk1_active
+			&cam_sensor_rear2_active
+			&oppo_cam_gpio3_default>;
+		pinctrl-1 = <&cam_sensor_mclk1_suspend
+			&cam_sensor_rear2_suspend>;
+		gpios = <&pm660l_gpios 3 0>;
+		qcom,gpio-vio = <0>;
+		qcom,gpio-req-tbl-num = <0>;
+		qcom,gpio-req-tbl-flags = <0>;
+		qcom,gpio-req-tbl-label = "CAM_VIO";
+		qcom,cam-power-seq-type = "sensor_vreg";
+		qcom,cam-power-seq-val = "cam_vio";
+		qcom,cam-power-seq-cfg-val = <1>;
+		qcom,cam-power-seq-delay = <1>;
+		qcom,cci-master = <1>;
+		status = "ok";
+		clocks = <&clock_mmss MCLK1_CLK_SRC>,
+			<&clock_mmss MMSS_CAMSS_MCLK1_CLK>;
+		clock-names = "cam_src_clk", "cam_clk";
+		qcom,clock-rates = <24000000 0>;
+	};
+
+	eeprom7: qcom,eeprom@7 {
+		cell-index = <2>;
+		reg = <0x7>;
+		compatible = "qcom,eeprom";
+		qcom,eeprom-name = "imx350_cat24c64";
+		position = <0x02>;
+		qcom,slave-addr = <0xa8>;
+		qcom,num-blocks = <1>;
+		qcom,i2c-freq-mode =<1>;
+		qcom,page0 = <0 0 0 0 0 0>;
+		qcom,poll0 = <0 0 0 0 0 0>;
+		qcom,saddr0 = <0xa8>;
+		qcom,mem0 = <8192 0x0000 2 0 1 0>;
+		cam_vio-supply = <&pm660_l11>;
+		qcom,cam-vreg-name = "cam_vio";
+		qcom,cam-vreg-min-voltage = <0>;
+		qcom,cam-vreg-max-voltage = <0>;
+		qcom,cam-vreg-op-mode = <0>;
+		pinctrl-names = "cam_default", "cam_suspend";
+		pinctrl-0 = <&cam_sensor_mclk1_active
+			&cam_sensor_rear2_active
+			&oppo_cam_gpio3_default>;
+		pinctrl-1 = <&cam_sensor_mclk1_suspend
+			&cam_sensor_rear2_suspend>;
+		gpios = <&pm660l_gpios 3 0>;
+		qcom,gpio-vio = <0>;
+		qcom,gpio-req-tbl-num = <0>;
+		qcom,gpio-req-tbl-flags = <0>;
+		qcom,gpio-req-tbl-label = "CAM_VIO";
+		qcom,cam-power-seq-type = "sensor_vreg";
+		qcom,cam-power-seq-val = "cam_vio";
+		qcom,cam-power-seq-cfg-val = <1>;
+		qcom,cam-power-seq-delay = <1>;
+		qcom,cci-master = <1>;
+		status = "ok";
+		clocks = <&clock_mmss MCLK1_CLK_SRC>,
+			<&clock_mmss MMSS_CAMSS_MCLK1_CLK>;
+		clock-names = "cam_src_clk", "cam_clk";
+		qcom,clock-rates = <24000000 0>;
+	};
+};
+
+#include "sdm660-camera-sensors.dtsi"
+
+&oppo_camera0 {
+	qcom,csiphy-sd-index = <2>;
+	qcom,eeprom-src = <&eeprom0 &eeprom3>;
+};
+
+&oppo_camera1 {
+	qcom,csiphy-sd-index = <1>;
+};
+
+&oppo_camera2 {
+	qcom,csiphy-sd-index = <0>;
+	qcom,eeprom-src = <&eeprom2 &eeprom5 &eeprom7>;
+};

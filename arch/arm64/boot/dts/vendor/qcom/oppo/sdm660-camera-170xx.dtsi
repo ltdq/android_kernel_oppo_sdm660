@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "sdm660-camera-imx350.dtsi"
+
+#include "sdm660-camera-sensors.dtsi"
+
+&oppo_camera0 {
+	qcom,eeprom-src = <&eeprom0 &eeprom4>;
+};
+
+&oppo_camera2 {
+	qcom,eeprom-src = <&eeprom2 &eeprom3>;
+};
