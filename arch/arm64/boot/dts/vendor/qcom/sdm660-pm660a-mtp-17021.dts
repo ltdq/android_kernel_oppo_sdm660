@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/dts-v1/;
+
+#include "oppo/sdm660-common.dtsi"
+#include "oppo/sdm660-power.dtsi"
+#include "oppo/sdm660-audio.dtsi"
+#include "oppo/sdm660-input.dtsi"
+#include "oppo/sdm660-170xx.dtsi"
+#include "oppo/sdm660-max98927.dtsi"
+#include "oppo/sdm660-camera.dtsi"
+#include "oppo/sdm660-camera-170xx.dtsi"
+
+/ {
+	qcom,board-id = <8 0 17021>;
+	qcom,pmic-id = <0x0001001b 0x0001011a 0 0>;
+};
+
+&int_codec {
+	/delete-property/ qcom,us-euro-gpios;
+};
+
+&us_euro_gpio {
+	status = "disabled";
+};
+
+&soc {
+	oppo_dsi_panel_pwr_supply_17021: oppo_dsi_panel_pwr_supply_17021 {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		qcom,panel-supply-entry@0 {
+			reg = <0>;
+			qcom,supply-name = "vdda-3p3";
+			qcom,supply-min-voltage = <3000000>;
+			qcom,supply-max-voltage = <3000000>;
+			qcom,supply-enable-load = <62000>;
+			qcom,supply-disable-load = <80>;
+			qcom,supply-post-on-sleep = <10>;
+		};
+
+		qcom,panel-supply-entry@1 {
+			reg = <1>;
+			qcom,supply-name = "wqhd-vddio";
+			qcom,supply-min-voltage = <1800000>;
+			qcom,supply-max-voltage = <1800000>;
+			qcom,supply-enable-load = <62000>;
+			qcom,supply-disable-load = <0>;
+		};
+	};
+};
+
+&dsi_rm67195_amoled_fhd_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_17021>;
+};
+
+&dsi_oppo16051samsung_s6e3fa3_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_17021>;
+};
+
+&dsi_oppo17011samsung_sofeg01_s_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_17021>;
+};
+
+&dsi_oppo17021samsung_sofeg01_s_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_17021>;
+};
+
+&dsi_oppo17011samsung_sofeg01_s_1080p_cmd {
+	qcom,mdss-dsi-panel-timings-phy-v2 = [
+		24 1f 08 0a 06 03 04 a0
+		24 1f 08 0a 06 03 04 a0
+		24 1f 08 0a 06 03 04 a0
+		24 1f 08 0a 06 03 04 a0
+		24 1b 08 0a 06 03 04 a0];
+};
+
+&dsi_oppo17021samsung_sofeg01_s_1080p_cmd {
+	qcom,mdss-dsi-panel-timings-phy-v2 = [
+		24 1f 08 0a 06 03 04 a0
+		24 1f 08 0a 06 03 04 a0
+		24 1f 08 0a 06 03 04 a0
+		24 1f 08 0a 06 03 04 a0
+		24 1b 08 0a 06 03 04 a0];
+};
+
+&i2c_1 {
+	status = "okay";
+	synaptics17021@20 {
+		compatible = "synaptics-s3508";
+		reg = <0x20>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 0x2008>;
+
+		vdd_2v8-supply = <&touchpanel_vdd>;
+		vcc_1v8-supply = <&pm660_l14>;
+
+		irq-gpio = <&tlmm 67 0x2008>;
+		reset-gpio = <&tlmm 66 0x1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+
+		touchpanel,max-num-support = <10>;
+		touchpanel,tx-rx-num = <16 32>;
+		touchpanel,panel-coords = <1080 2160>;
+		touchpanel,display-coords = <1080 2160>;
+
+		black_gesture_support;
+		edge_limit_support;
+		smart_gesture_support;
+
+		touchpanel,button-type = <4 0>;
+		touchpanel.button-TRx = <0 0>;
+	};
+};
+
+&qusb_phy0 {
+	qcom,qusb-phy-init-seq = <0xf8 0x80
+				    0x83 0x84
+				    0x83 0x88
+				    0xc5 0x8c
+				    0x30 0x08
+				    0x79 0x0c
+				    0x21 0x10
+				    0x14 0x9c
+				    0x9f 0x1c
+				    0x00 0x18>;
+};
+
+&pm660_charger {
+	qcom,iterm-ma = <200>;
+	qcom,batt_capacity_mah = <3880>;
+	qcom,temp_little_cold_fastchg_current_ma_high = <1850>;
+	qcom,temp_little_cold_fastchg_current_ma_low = <1100>;
+	qcom,temp_little_cold_fastchg_current_ma = <1100>;
+	qcom,temp_cool_fastchg_current_ma_high = <2000>;
+	qcom,temp_cool_fastchg_current_ma_low = <1850>;
+	qcom,temp_normal_fastchg_current_ma = <2000>;
+	qcom,temp_warm_fastchg_current_ma = <1100>;
+
+	qcom,usbid-gpio = <&tlmm 49 0>;
+	pinctrl-names = "chargerid_switch_active", "chargerid_switch_sleep",
+			"chargerid_switch_default", "usbid_active", "usbid_sleep";
+	pinctrl-3 = <&usbid_active>;
+	pinctrl-4 = <&usbid_sleep>;
+};

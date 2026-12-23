@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/dts-v1/;
+
+#include "oppo/sdm660-common.dtsi"
+#include "oppo/sdm660-power.dtsi"
+#include "oppo/sdm660-audio.dtsi"
+#include "oppo/sdm660-input.dtsi"
+#include "oppo/sdm660-161xx.dtsi"
+#include "oppo/sdm660-camera.dtsi"
+#include "oppo/sdm660-camera-161xx.dtsi"
+
+/ {
+	qcom,board-id = <8 0 16103>;
+};
+
+&mdss_dsi0 {
+	lcd-vsp-supply = <&lcd_vsp_16103>;
+	lcd-vsn-supply = <&lcd_vsn_16103>;
+};
+
+&soc {
+	lcd_vsp_16103: regulator-lcd-vsp-16103 {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd_vsp_16103";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&pm660_gpios 3 0>;
+	};
+
+	lcd_vsn_16103: regulator-lcd-vsn-16103 {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd_vsn_16103";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&pm660_gpios 11 0>;
+	};
+
+	oppo_dsi_panel_pwr_supply_16103: oppo_dsi_panel_pwr_supply_16103 {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		qcom,panel-supply-entry@0 {
+			reg = <0>;
+			qcom,supply-name = "vddio";
+			qcom,supply-min-voltage = <3100000>;
+			qcom,supply-max-voltage = <3100000>;
+			qcom,supply-enable-load = <62000>;
+			qcom,supply-disable-load = <80>;
+		};
+
+		qcom,panel-supply-entry@1 {
+			reg = <1>;
+			qcom,supply-name = "oled-vdda";
+			qcom,supply-min-voltage = <1800000>;
+			qcom,supply-max-voltage = <1800000>;
+			qcom,supply-enable-load = <62000>;
+			qcom,supply-disable-load = <0>;
+		};
+
+		qcom,panel-supply-entry@2 {
+			reg = <2>;
+			qcom,supply-name = "lcd-vsp";
+			qcom,supply-min-voltage = <5000000>;
+			qcom,supply-max-voltage = <5000000>;
+			qcom,supply-enable-load = <0>;
+			qcom,supply-disable-load = <0>;
+			qcom,supply-post-on-sleep = <3>;
+			qcom,supply-post-off-sleep = <12>;
+		};
+
+		qcom,panel-supply-entry@3 {
+			reg = <3>;
+			qcom,supply-name = "lcd-vsn";
+			qcom,supply-min-voltage = <5000000>;
+			qcom,supply-max-voltage = <5000000>;
+			qcom,supply-enable-load = <0>;
+			qcom,supply-disable-load = <0>;
+			qcom,supply-post-on-sleep = <12>;
+			qcom,supply-pre-off-sleep = <8>;
+			qcom,supply-post-off-sleep = <12>;
+		};
+	};
+};
+
+&i2c_8 {
+	status = "okay";
+
+	lm3697@36 {
+		compatible = "ti,lm3697";
+		reg = <0x36>;
+		enable-gpios = <&pm660_gpios 13 0>;
+		status = "okay";
+
+		lm3697_backlight: backlight {
+			compatible = "ti,lm3697-backlight";
+		};
+	};
+};
+
+&dsi_oppo16103jdi_r63452_1080p_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_16103>;
+	qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_external";
+	backlight = <&lm3697_backlight>;
+	qcom,mdss-dsi-panel-timings-phy-v2 = [
+		24 1f 08 09 05 03 04 a0
+		24 1f 08 09 05 03 04 a0
+		24 1f 08 09 05 03 04 a0
+		24 1f 08 09 05 03 04 a0
+		24 1b 08 09 05 03 04 a0];
+};
+
+&i2c_1 {
+	status = "okay";
+	synaptics16103@20 {
+		compatible = "synaptics-s3320";
+		reg = <0x20>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 0x2008>;
+
+		vdd_2v8-supply = <&pm660l_l6>;
+		vcc_1v8-supply = <&touchpanel_vdd>;
+
+		irq-gpio = <&tlmm 67 0x2008>;
+		reset-gpio = <&tlmm 66 0x1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+
+		touchpanel,max-num-support = <10>;
+		touchpanel,tx-rx-num = <21 32>;
+		touchpanel,panel-coords = <1080 1920>;
+		touchpanel,display-coords = <1080 1920>;
+
+		black_gesture_support;
+		edge_limit_support;
+		spurious_fingerprint_support;
+		incell_screen;
+		smart_gesture_support;
+
+		lcd_trigger_fp_check;
+
+		touchpanel,button-type = <2 0x05>;
+	};
+};
+
+&pm660_charger {
+	qcom,temp_little_cold_fastchg_current_ma_high = <1350>;
+	qcom,temp_little_cold_fastchg_current_ma_low = <800>;
+	qcom,temp_little_cold_fastchg_current_ma = <800>;
+	qcom,temp_cool_fastchg_current_ma_high = <1900>;
+	qcom,temp_cool_fastchg_current_ma_low = <1350>;
+	qcom,warm_bat_decidegc = <450>;
+	qcom,temp_warm_fastchg_current_ma = <800>;
+};

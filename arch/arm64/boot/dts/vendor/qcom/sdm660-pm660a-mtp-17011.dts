@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/dts-v1/;
+
+#include "oppo/sdm660-common.dtsi"
+#include "oppo/sdm660-power.dtsi"
+#include "oppo/sdm660-audio.dtsi"
+#include "oppo/sdm660-input.dtsi"
+#include "oppo/sdm660-170xx.dtsi"
+#include "oppo/sdm660-tfa98xx.dtsi"
+#include "oppo/sdm660-camera.dtsi"
+#include "oppo/sdm660-camera-170xx.dtsi"
+#include "oppo/sdm660-camera-flash.dtsi"
+#include "oppo/panels/dsi-panel-oppo17011samsung_ams596w401_1080_2280_cmd.dtsi"
+
+/ {
+	qcom,board-id = <8 0 17011>;
+};
+
+&dsi_oppo17011samsung_sofeg01_s_1080p_cmd {
+	qcom,mdss-dsi-panel-timings-phy-v2 = [
+		24 1f 08 0b 07 03 04 a0
+		24 1f 08 0b 07 03 04 a0
+		24 1f 08 0b 07 03 04 a0
+		24 1f 08 0b 07 03 04 a0
+		24 1f 08 0b 07 03 04 a0];
+};
+
+&dsi_oppo17011samsung_ams596w401_1080_2280_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_amoled>;
+	qcom,mdss-dsi-panel-timings-phy-v2 = [
+		20 20 09 0c 06 03 04 a0
+		20 20 09 0c 06 03 04 a0
+		20 20 09 0c 06 03 04 a0
+		20 20 09 0c 06 03 04 a0
+		20 1e 09 0a 06 03 04 a0];
+};
+
+&i2c_1 {
+	status = "okay";
+	synaptics17011@20 {
+		compatible = "synaptics-s3508";
+		reg = <0x20>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 0x2008>;
+		vdd_2v8-supply = <&touchpanel_vdd>;
+		vcc_1v8-supply = <&pm660_l14>;
+		irq-gpio = <&tlmm 67 0x2008>;
+		reset-gpio = <&tlmm 66 0x1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+		touchpanel,max-num-support = <10>;
+		touchpanel,tx-rx-num = <15 30>;
+		touchpanel,panel-coords = <1080 2160>;
+		touchpanel,display-coords = <1080 2160>;
+		black_gesture_support;
+		edge_limit_support;
+		smart_gesture_support;
+		touchpanel,button-type = <4 0>;
+		touchpanel.button-TRx = <0 0>;
+	};
+};
+
+&pm660_charger {
+	qcom,iterm-ma = <165>;
+	qcom,batt_capacity_mah = <3150>;
+	qcom,temp_little_cold_fastchg_current_ma_high = <1450>;
+	qcom,temp_little_cold_fastchg_current_ma_low = <850>;
+	qcom,temp_little_cold_fastchg_current_ma = <850>;
+	qcom,temp_cool_fastchg_current_ma_high = <2000>;
+	qcom,temp_cool_fastchg_current_ma_low = <1450>;
+	qcom,temp_warm_fastchg_current_ma = <850>;
+
+	qcom,usbid-gpio = <&tlmm 49 0>;
+	pinctrl-names = "chargerid_switch_active", "chargerid_switch_sleep",
+			"chargerid_switch_default", "usbid_active", "usbid_sleep";
+	pinctrl-3 = <&usbid_active>;
+	pinctrl-4 = <&usbid_sleep>;
+};

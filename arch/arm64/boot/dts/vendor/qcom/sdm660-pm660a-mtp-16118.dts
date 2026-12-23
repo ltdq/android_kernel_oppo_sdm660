@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/dts-v1/;
+
+#include "oppo/sdm660-common.dtsi"
+#include "oppo/sdm660-power.dtsi"
+#include "oppo/sdm660-audio.dtsi"
+#include "oppo/sdm660-input.dtsi"
+#include "oppo/sdm660-161xx.dtsi"
+#include "oppo/sdm660-camera.dtsi"
+#include "oppo/sdm660-camera-161xx.dtsi"
+#include "oppo/sdm660-camera-flash.dtsi"
+
+/ {
+	qcom,board-id = <8 0 16118>;
+};
+
+&dsi_oppo16103jdi_r63452_1080p_cmd {
+	qcom,mdss-dsi-panel-timings-phy-v2 = [
+		24 1f 08 09 05 03 04 a0
+		24 1f 08 09 05 03 04 a0
+		24 1f 08 09 05 03 04 a0
+		24 1f 08 09 05 03 04 a0
+		24 1b 08 09 05 03 04 a0];
+};
+
+&dsi_oppo16118samsung_s6e3fa3_1080p_cmd {
+	qcom,mdss-dsi-panel-timings-phy-v2 = [
+		24 1f 08 09 06 03 04 a0
+		24 1f 08 09 06 03 04 a0
+		24 1f 08 09 06 03 04 a0
+		24 1f 08 09 06 03 04 a0
+		24 1b 08 09 06 03 04 a0];
+};
+
+&i2c_1 {
+	status = "okay";
+	synaptics16118@20 {
+		compatible = "synaptics-s3508";
+		reg = <0x20>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 0x2008>;
+
+		vdd_2v8-supply = <&touchpanel_vdd>;
+		vcc_1v8-supply = <&pm660_l14>;
+
+		irq-gpio = <&tlmm 67 0x2008>;
+		reset-gpio = <&tlmm 66 0x1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+
+		touchpanel,max-num-support = <10>;
+		touchpanel,tx-rx-num = <18 31>;
+		touchpanel,panel-coords = <1080 1920>;
+		touchpanel,display-coords = <1080 1920>;
+
+		black_gesture_support;
+		edge_limit_support;
+		spurious_fingerprint_support;
+		smart_gesture_support;
+
+		touchpanel,button-type = <2 0x05>;
+		touchpanel.button-TRx = <1 2>;
+	};
+};

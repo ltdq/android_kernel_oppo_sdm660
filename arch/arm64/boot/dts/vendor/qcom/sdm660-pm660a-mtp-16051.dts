@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/dts-v1/;
+
+#include "oppo/sdm660-common.dtsi"
+#include "oppo/sdm660-power.dtsi"
+#include "oppo/sdm660-audio.dtsi"
+#include "oppo/sdm660-input.dtsi"
+#include "oppo/sdm660-16xxx.dtsi"
+#include "oppo/sdm660-display-poc.dtsi"
+#include "oppo/sdm660-tfa98xx.dtsi"
+#include "oppo/sdm660-camera.dtsi"
+#include "oppo/sdm660-camera-16051.dtsi"
+#include "oppo/sdm660-camera-flash.dtsi"
+#include "oppo/panels/dsi-panel-oppo16051samsung_ams596w401_1080_2280_cmd.dtsi"
+
+/ {
+	qcom,board-id = <8 0 16051>;
+};
+
+&dsi_oppo16051samsung_ams596w401_1080_2280_cmd {
+	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_amoled>;
+	qcom,mdss-dsi-panel-timings-phy-v2 = [
+		20 20 09 0c 06 03 04 a0
+		20 20 09 0c 06 03 04 a0
+		20 20 09 0c 06 03 04 a0
+		20 20 09 0c 06 03 04 a0
+		20 1e 09 0a 06 03 04 a0];
+};
+
+&i2c_1 {
+	status = "okay";
+	synaptics16051@20 {
+		compatible = "synaptics-s3508";
+		reg = <0x20>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 0x2008>;
+
+		vdd_2v8-supply = <&touchpanel_vdd>;
+		vcc_1v8-supply = <&pm660_l14>;
+
+		irq-gpio = <&tlmm 67 0x2008>;
+		reset-gpio = <&tlmm 66 0x1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+
+		touchpanel,max-num-support = <10>;
+		touchpanel,tx-rx-num = <17 30>;
+		touchpanel,panel-coords = <1080 1920>;
+		touchpanel,display-coords = <1080 1920>;
+
+		black_gesture_support;
+		edge_limit_support;
+		spurious_fingerprint_support;
+		smart_gesture_support;
+
+		touchpanel,button-type = <2 0x05>;
+		touchpanel.button-TRx = <1 2>;
+	};
+};
+
+&vooc_mcu {
+	qcom,vooc-low-temp = <120>;
+	qcom,vooc-fw-type = <5>;
+};
