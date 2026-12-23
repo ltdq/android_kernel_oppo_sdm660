@@ -442,7 +442,7 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 	bool micbias1 = false;
 	int ret = 0;
 	int rc, spl_hs_count = 0;
-	int cross_conn;
+	int cross_conn = 0;
 	int try = 0;
 
 	pr_debug("%s: enter\n", __func__);
@@ -487,10 +487,13 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 			plug_type = MBHC_PLUG_TYPE_INVALID;
 	}
 
-	do {
-		cross_conn = wcd_check_cross_conn(mbhc);
-		try++;
-	} while (try < mbhc->swap_thr);
+	/* The internal headphone path cannot sense an external DAC. */
+	if (!mbhc->mbhc_cfg->external_hph_pa) {
+		do {
+			cross_conn = wcd_check_cross_conn(mbhc);
+			try++;
+		} while (try < mbhc->swap_thr);
+	}
 
 	/*
 	 * Check for cross connection 4 times.
@@ -518,7 +521,8 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 
 correct_plug_type:
 
-	timeout = jiffies + msecs_to_jiffies(HS_DETECT_PLUG_TIME_MS);
+	timeout = jiffies + msecs_to_jiffies(mbhc->mbhc_cfg->external_hph_pa ?
+					     5000 : HS_DETECT_PLUG_TIME_MS);
 	while (!time_after(jiffies, timeout)) {
 		if (mbhc->hs_detect_work_stop) {
 			pr_debug("%s: stop requested: %d\n", __func__,
@@ -584,7 +588,8 @@ correct_plug_type:
 			}
 		}
 
-		if ((!hs_comp_res) && (!is_pa_on)) {
+		if (!hs_comp_res && !is_pa_on &&
+		    !mbhc->mbhc_cfg->external_hph_pa) {
 			/* Check for cross connection*/
 			ret = wcd_check_cross_conn(mbhc);
 			if (ret < 0) {

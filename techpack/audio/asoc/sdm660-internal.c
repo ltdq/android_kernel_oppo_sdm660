@@ -1203,7 +1203,7 @@ static void *def_msm_int_wcd_mbhc_cal(void)
 		return NULL;
 
 #define S(X, Y) ((WCD_MBHC_CAL_PLUG_TYPE_PTR(msm_int_wcd_cal)->X) = (Y))
-	S(v_hs_max, 1500);
+	S(v_hs_max, mbhc_cfg_ptr->external_hph_pa ? 1700 : 1500);
 #undef S
 #define S(X, Y) ((WCD_MBHC_CAL_BTN_DET_PTR(msm_int_wcd_cal)->X) = (Y))
 	S(num_btn, WCD_MBHC_DEF_BUTTONS);
@@ -1214,6 +1214,16 @@ static void *def_msm_int_wcd_mbhc_cal(void)
 	btn_low = btn_cfg->_v_btn_low;
 	btn_high = ((void *)&btn_cfg->_v_btn_low) +
 		(sizeof(btn_cfg->_v_btn_low[0]) * btn_cfg->num_btn);
+
+	if (mbhc_cfg_ptr->external_hph_pa) {
+		/* Current source and micbias thresholds for R11 headset keys. */
+		static const u16 current_mv[] = { 60, 131, 253, 425, 426 };
+		static const u16 bias_mv[] = { 130, 131, 253, 425, 426 };
+
+		memcpy(btn_low, current_mv, sizeof(current_mv));
+		memcpy(btn_high, bias_mv, sizeof(bias_mv));
+		return msm_int_wcd_cal;
+	}
 
 	/*
 	 * In SW we are maintaining two sets of threshold register
@@ -3131,14 +3141,14 @@ static void msm_int_dt_parse_cap_info(struct platform_device *pdev,
 static void msm_int_configure_mi2s(struct device_node *np,
 				   struct snd_soc_dai_link *links, bool maxim)
 {
-	bool akm = of_property_match_string(np, "oppo,headphone-pa", "akm") >= 0;
 	bool nxp = of_property_match_string(np, "oppo,speaker-pa", "nxp") >= 0;
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(msm_mi2s_be_dai_links); i++) {
 		struct snd_soc_dai_link *link = &links[i];
 
-		if (akm && link->id == MSM_BACKEND_DAI_PRI_MI2S_RX) {
+		if (mbhc_cfg_ptr->external_hph_pa &&
+		    link->id == MSM_BACKEND_DAI_PRI_MI2S_RX) {
 			link->codec_name = "ak4376.6-0010";
 			link->codec_dai_name = "ak4376-AIF1";
 			link->init = ak4376_audrx_init;
@@ -3310,6 +3320,10 @@ int msm_int_cdc_init(struct platform_device *pdev,
 		     struct snd_soc_card **card,
 		     struct wcd_mbhc_config *mbhc_cfg)
 {
+	mbhc_cfg->external_hph_pa = of_property_match_string(pdev->dev.of_node,
+						  "oppo,headphone-pa", "akm") >= 0;
+	mbhc_cfg->detect_extn_cable = !mbhc_cfg->external_hph_pa;
+	mbhc_cfg->linein_th = mbhc_cfg->external_hph_pa ? 0 : 5000;
 	mbhc_cfg_ptr = mbhc_cfg;
 
 	*card = msm_int_populate_sndcard_dailinks(&pdev->dev);
