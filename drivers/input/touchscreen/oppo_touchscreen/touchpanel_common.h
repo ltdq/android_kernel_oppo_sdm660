@@ -511,6 +511,7 @@ struct touchpanel_data {
 
     bool external_touch_status;                         /*shows external key status*/
     bool i2c_ready;                                     /*i2c resume status*/
+    bool irq_wake_armed;                                /*wake vote held over system suspend*/
     bool is_headset_checked;                            /*state of headset or usb*/
     bool is_usb_checked;                                /*state of charger or usb*/
     bool loading_fw;                                    /*touchpanel FW updating*/

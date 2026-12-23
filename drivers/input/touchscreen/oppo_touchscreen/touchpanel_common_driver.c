@@ -14,6 +14,7 @@
 #include <asm/uaccess.h>
 #include <linux/irq.h>
 #include <linux/kernel.h>
+#include <linux/i2c.h>
 #include <linux/slab.h>
 #include <linux/task_work.h>
 #include <linux/rtc.h>
@@ -1191,6 +1192,12 @@ static irqreturn_t tp_irq_thread_fn(int irq, void *dev_id)
 {
     struct touchpanel_data *ts = (struct touchpanel_data *)dev_id;
 
+    /* A level-triggered wake IRQ can run before the I2C adapter resumes. */
+    if (!READ_ONCE(ts->i2c_ready) &&
+        wait_event_interruptible_timeout(waiter, READ_ONCE(ts->i2c_ready),
+                                         ts->client->adapter->timeout) <= 0)
+        return IRQ_HANDLED;
+
 #ifdef CONFIG_TOUCHIRQ_UPDATE_QOS
     if (pm_qos_state && !ts->is_suspended && !ts->touch_count) {
         pm_qos_value = PM_QOS_TOUCH_WAKEUP_VALUE;
@@ -1203,7 +1210,8 @@ static irqreturn_t tp_irq_thread_fn(int irq, void *dev_id)
     }
     if (ts->int_mode == BANNABLE) {
         mutex_lock(&ts->mutex);
-        tp_work_func(ts);
+        if (ts->i2c_ready)
+            tp_work_func(ts);
         mutex_unlock(&ts->mutex);
     } else {
         tp_work_func_unlock(ts);
@@ -2403,21 +2411,16 @@ static const struct file_operations proc_finger_protect_trigger = {
     .owner = THIS_MODULE,
 };
 
-void lcd_wakeup_finger_protect(bool wakeup)
+static void lcd_wakeup_finger_protect(struct touchpanel_data *ts, bool wakeup)
 {
-    TPD_INFO("%s wakeup=%d\n", __func__, wakeup);
-    if (g_tp != NULL) {
-        if (g_tp->spuri_fp_touch.lcd_trigger_fp_check) {
-            if(wakeup) {
-                g_tp->spuri_fp_touch.lcd_resume_ok = true;
-                wake_up_interruptible(&waiter);
-            } else {
-                mutex_lock(&g_tp->mutex);
-                g_tp->spuri_fp_touch.lcd_resume_ok = false;
-                mutex_unlock(&g_tp->mutex);
-            }
-        }
-    }
+	if (!ts->spuri_fp_touch.lcd_trigger_fp_check)
+		return;
+
+	mutex_lock(&ts->mutex);
+	ts->spuri_fp_touch.lcd_resume_ok = wakeup;
+	mutex_unlock(&ts->mutex);
+	if (wakeup)
+		wake_up_interruptible(&waiter);
 }
 
 static int finger_protect_handler(void *data)
@@ -2433,20 +2436,18 @@ static int finger_protect_handler(void *data)
     }
 
     do {
-        if (ts->spuri_fp_touch.lcd_trigger_fp_check)
-            wait_event_interruptible(waiter, ts->spuri_fp_touch.fp_trigger && ts->i2c_ready && ts->spuri_fp_touch.lcd_resume_ok);
-        else
-            wait_event_interruptible(waiter, ts->spuri_fp_touch.fp_trigger && ts->i2c_ready);
-        ts->spuri_fp_touch.fp_trigger = false;
-        ts->spuri_fp_touch.fp_touch_st = FINGER_PROTECT_NOTREADY;
+        if (wait_event_interruptible(waiter, ts->spuri_fp_touch.fp_trigger &&
+                READ_ONCE(ts->i2c_ready) && ts->spuri_fp_touch.lcd_resume_ok))
+            continue;
 
         mutex_lock(&ts->mutex);
-        if (g_tp->spuri_fp_touch.lcd_trigger_fp_check && !g_tp->spuri_fp_touch.lcd_resume_ok) {
-            TPD_INFO("LCD is suspend, can not detect finger touch in incell panel\n");
+        if (!ts->i2c_ready || !ts->spuri_fp_touch.lcd_resume_ok) {
             mutex_unlock(&ts->mutex);
             continue;
         }
 
+        ts->spuri_fp_touch.fp_trigger = false;
+        ts->spuri_fp_touch.fp_touch_st = FINGER_PROTECT_NOTREADY;
         ts->spuri_fp_touch.fp_touch_st = ts->ts_ops->spurious_fp_check(ts->chip_data);
         if (ts->view_area_touched) {
             TPD_INFO("%s tp touch down,clear flag\n", __func__);
@@ -5229,6 +5230,7 @@ int register_common_touch_device(struct touchpanel_data *pdata)
 
     //step3 : mutex init
     mutex_init(&ts->mutex);
+    ts->i2c_ready = true;
     init_completion(&ts->pm_complete);
     init_completion(&ts->fw_complete);
     init_completion(&ts->resume_complete);
@@ -5528,7 +5530,6 @@ int register_common_touch_device(struct touchpanel_data *pdata)
     init_touchpanel_proc(ts);
 
     //step 22 : Other****
-    ts->i2c_ready = true;
     ts->loading_fw = false;
     ts->is_suspended = 0;
     ts->suspend_state = TP_SPEEDUP_RESUME_COMPLETE;
@@ -5632,7 +5633,6 @@ static int tp_suspend(struct device *dev)
 
     TPD_INFO("tp_suspend ts->spuri_fp_touch.fp_trigger =%d  ts->i2c_ready =%d  ts->spuri_fp_touch.lcd_resume_ok=%d \n",
              ts->spuri_fp_touch.fp_trigger, ts->i2c_ready, ts->spuri_fp_touch.lcd_resume_ok);
-    ts->spuri_fp_touch.lcd_resume_ok = false;
     //step1:detect whether we need to do suspend
     if (ts->input_dev == NULL) {
         TPD_INFO("input_dev  registration is not complete\n");
@@ -5976,6 +5976,7 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
                     TPD_INFO("completion state, timed_out:%d, done:%d\n", timed_out, ts->pm_complete.done);
                 }
 
+                lcd_wakeup_finger_protect(ts, false);
                 ts->suspend_state = TP_SUSPEND_EARLY_EVENT;      //set suspend_resume_state
                 if (ts->esd_handle_support && ts->is_incell_panel && (ts->tp_suspend_order == LCD_TP_SUSPEND)) {
                     esd_handle_switch(&ts->esd_info, false);     //incell panel need cancel esd early
@@ -6033,6 +6034,7 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
                         enable_irq(ts->irq);
                     }
                 }
+                lcd_wakeup_finger_protect(ts, true);
             }
         }
     }
@@ -6041,66 +6043,38 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
 }
 #endif
 
-#if defined CONFIG_TOUCHPANEL_MTK_PLATFORM || defined CONFIG_TOUCHPANEL_NEW_SET_IRQ_WAKE
 void tp_i2c_suspend(struct touchpanel_data *ts)
 {
-    ts->i2c_ready = false;
-    if (ts->black_gesture_support || ts->fingerprint_underscreen_support) {
-        if (ts->gesture_enable == 1 || ts->fp_enable == 1) {
-            /*enable gpio wake system through interrupt*/
-            enable_irq_wake(ts->irq);
-            return;
-        }
-    }
-    disable_irq(ts->irq);
+	int ret;
+
+	mutex_lock(&ts->mutex);
+	WRITE_ONCE(ts->i2c_ready, false);
+	if (ts->black_gesture_support && ts->gesture_enable == 1) {
+		/* Disabling the IRQ here would also mask the TLMM wake line. */
+		ret = enable_irq_wake(ts->irq);
+		if (ret)
+			dev_warn(ts->dev, "Cannot arm gesture IRQ: %d\n", ret);
+		else
+			ts->irq_wake_armed = true;
+	}
+	mutex_unlock(&ts->mutex);
+
+	if (!ts->irq_wake_armed)
+		disable_irq(ts->irq);
 }
 
 void tp_i2c_resume(struct touchpanel_data *ts)
 {
-    if (ts->black_gesture_support || ts->fingerprint_underscreen_support) {
-        if (ts->gesture_enable == 1 || ts->fp_enable == 1) {
-            /*disable gpio wake system through intterrupt*/
-            disable_irq_wake(ts->irq);
-            goto OUT;
-        }
-    }
-    enable_irq(ts->irq);
+	/* Balance the suspend action even if the gesture setting changed. */
+	if (ts->irq_wake_armed)
+		disable_irq_wake(ts->irq);
 
-OUT:
-    ts->i2c_ready = true;
-    if (ts->spurious_fp_support && ts->spuri_fp_touch.fp_trigger) {
-        wake_up_interruptible(&waiter);
-    }
+	WRITE_ONCE(ts->i2c_ready, true);
+	wake_up_interruptible(&waiter);
+	if (!ts->irq_wake_armed)
+		enable_irq(ts->irq);
+	ts->irq_wake_armed = false;
 }
-
-#else
-void tp_i2c_suspend(struct touchpanel_data *ts)
-{
-    ts->i2c_ready = false;
-    if (ts->black_gesture_support || ts->fingerprint_underscreen_support) {
-        if (ts->gesture_enable == 1 || ts->fp_enable == 1) {
-            /*enable gpio wake system through interrupt*/
-            enable_irq_wake(ts->irq);
-        }
-    }
-    disable_irq(ts->irq);
-}
-
-void tp_i2c_resume(struct touchpanel_data *ts)
-{
-    if (ts->black_gesture_support || ts->fingerprint_underscreen_support) {
-        if (ts->gesture_enable == 1 || ts->fp_enable == 1) {
-            /*disable gpio wake system through intterrupt*/
-            disable_irq_wake(ts->irq);
-        }
-    }
-    enable_irq(ts->irq);
-    ts->i2c_ready = true;
-    if (ts->spurious_fp_support && ts->spuri_fp_touch.fp_trigger) {
-        wake_up_interruptible(&waiter);
-    }
-}
-#endif
 
 struct touchpanel_data *common_touch_data_alloc(void)
 {
