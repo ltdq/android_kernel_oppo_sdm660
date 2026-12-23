@@ -32,33 +32,46 @@
 #include <linux/of_gpio.h>
 #include <linux/rtc.h>
 #include <linux/proc_fs.h>
+#include <linux/uaccess.h>
+#include <linux/pinctrl/consumer.h>
 
 #include <soc/oppo/boot_mode.h>
 #include <soc/oppo/device_info.h>
 #include <soc/oppo/oppo_project.h>
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/22, sjc Add for charging */
 #include "../oppo_charger.h"
 #include "../oppo_gauge.h"
 #include "../oppo_vooc.h"
 #include "../oppo_short.h"
 
-struct oppo_chg_chip *g_oppo_chip = NULL;
-void smbchg_set_chargerid_switch_val(struct oppo_chg_chip *chip, int value);
+static int smblib_get_charge_param(struct smb_charger *chg,
+			    struct smb_chg_param *param, int *val_u);
+static int smblib_set_charge_param(struct smb_charger *chg,
+			    struct smb_chg_param *param, int val_u);
+static int smblib_set_chg_freq(struct smb_chg_param *param,
+				int val_u, u8 *val_raw);
+static int smblib_get_prop_batt_voltage_now(struct smb_charger *chg,
+				union power_supply_propval *val);
+static int smblib_get_prop_dc_online(struct smb_charger *chg,
+				union power_supply_propval *val);
+static int smblib_get_prop_usb_present(struct smb_charger *chg,
+				union power_supply_propval *val);
+static int smblib_get_prop_usb_online(struct smb_charger *chg,
+				union power_supply_propval *val);
+
+static struct oppo_chg_chip *g_oppo_chip;
+/* Published after probe has registered extcon and set software control of VBUS. */
+static struct smb_charger *vooc_smb;
+static void smbchg_set_chargerid_switch_val(struct oppo_chg_chip *chip, int value);
 static int smbchg_chargerid_switch_gpio_init(struct oppo_chg_chip *chip);
 extern void oppo_chg_turn_off_charging(struct oppo_chg_chip *chip);
 extern void oppo_chg_turn_on_charging(struct oppo_chg_chip *chip);
-bool oppo_usbid_check_is_gpio(struct oppo_chg_chip *chip);
+static bool oppo_usbid_check_is_gpio(struct oppo_chg_chip *chip);
 static int oppo_usbid_gpio_init(struct oppo_chg_chip *chip);
-static void oppo_usbid_irq_init(struct oppo_chg_chip *chip);
-static void oppo_set_usbid_active(struct oppo_chg_chip *chip);
-static void oppo_set_usbid_sleep(struct oppo_chg_chip *chip);
 static bool oppo_ship_check_is_gpio(struct oppo_chg_chip *chip);
 static int oppo_ship_gpio_init(struct oppo_chg_chip *chip);
 static void smbchg_enter_shipmode(struct oppo_chg_chip *chip);
-
-int oppo_tbatt_power_off_task_init(struct oppo_chg_chip *chip);
 
 /* wenbin.liu  add for TP issue */
 void __attribute__((weak)) switch_usb_state(int usb_state) {return;}
@@ -71,18 +84,6 @@ static int oppo_shortc_gpio_init(struct oppo_chg_chip *chip);
 	pr_err("%s: %s: " fmt, chg->name,	\
 		__func__, ##__VA_ARGS__)	\
 
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/03/15, sjc Add for OTG debug */
-#define smblib_dbg(chg, reason, fmt, ...)			\
-	do {							\
-		if (*chg->debug_mask & (reason))		\
-			pr_err("%s: %s: " fmt, chg->name,	\
-				__func__, ##__VA_ARGS__);	\
-		else						\
-			pr_debug("%s: %s: " fmt, chg->name,	\
-				__func__, ##__VA_ARGS__);	\
-	} while (0)
-#else
 #define smblib_dbg(chg, reason, fmt, ...)			\
 	do {							\
 		if (*chg->debug_mask & (reason))		\
@@ -92,23 +93,10 @@ static int oppo_shortc_gpio_init(struct oppo_chg_chip *chip);
 			pr_debug("%s: %s: " fmt, chg->name,	\
 				__func__, ##__VA_ARGS__);	\
 	} while (0)
-#endif
-#endif /* VENDOR_EDIT */
 
-#ifdef VENDOR_EDIT
 // wenbin.liu@BSP.CHG.Basic, 2017/09/22
 // Add for smb debug log
 static int __debug_mask;
-#else
-/*
-PR_INTERRUPT	= 	BIT(0),
-PR_REGISTER 		= 	BIT(1),
-PR_MISC 			=	BIT(2),
-PR_PARALLEL 		= 	BIT(3),
-PR_OTG			= 	BIT(4),
-*/
-static int __debug_mask = PR_INTERRUPT | PR_MISC | PR_OTG;
-#endif /*VENDOR_EDIT*/
 module_param_named(
 	debug_mask, __debug_mask, int, S_IRUSR | S_IWUSR
 );
@@ -248,7 +236,7 @@ static bool is_secure(struct smb_charger *chg, int addr)
 	return (bool)((addr & 0xFF) >= 0xA0);
 }
 
-int smblib_read(struct smb_charger *chg, u16 addr, u8 *val)
+static int smblib_read(struct smb_charger *chg, u16 addr, u8 *val)
 {
 	unsigned int temp;
 	int rc = 0;
@@ -260,13 +248,13 @@ int smblib_read(struct smb_charger *chg, u16 addr, u8 *val)
 	return rc;
 }
 
-int smblib_multibyte_read(struct smb_charger *chg, u16 addr, u8 *val,
+static int smblib_multibyte_read(struct smb_charger *chg, u16 addr, u8 *val,
 				int count)
 {
 	return regmap_bulk_read(chg->regmap, addr, val, count);
 }
 
-int smblib_masked_write(struct smb_charger *chg, u16 addr, u8 mask, u8 val)
+static int smblib_masked_write(struct smb_charger *chg, u16 addr, u8 mask, u8 val)
 {
 	int rc = 0;
 
@@ -284,7 +272,7 @@ unlock:
 	return rc;
 }
 
-int smblib_write(struct smb_charger *chg, u16 addr, u8 val)
+static int smblib_write(struct smb_charger *chg, u16 addr, u8 val)
 {
 	int rc = 0;
 
@@ -331,30 +319,14 @@ static int smblib_get_jeita_cc_delta(struct smb_charger *chg, int *cc_delta_ua)
 	return 0;
 }
 
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2018/01/10
-// Add for not apply use android N
-int smblib_icl_override(struct smb_charger *chg, bool override)
-{
-	int rc;
-
-	rc = smblib_masked_write(chg, USBIN_LOAD_CFG_REG,
-				ICL_OVERRIDE_AFTER_APSD_BIT,
-				override ? ICL_OVERRIDE_AFTER_APSD_BIT : 0);
-	if (rc < 0)
-		smblib_err(chg, "Couldn't override ICL rc=%d\n", rc);
-
-	return rc;
-}
-#else
-int smblib_icl_override(struct smb_charger *chg, bool override)
+static int smblib_icl_override(struct smb_charger *chg, bool override)
 {
 	int rc;
 	bool override_status;
 	u8 stat;
 	u16 reg;
 
-	switch (chg->smb_version) {
+	switch (chg->chg_param.smb_version) {
 	case PMI8998_SUBTYPE:
 		reg = APSD_RESULT_STATUS_REG;
 		break;
@@ -363,7 +335,7 @@ int smblib_icl_override(struct smb_charger *chg, bool override)
 		break;
 	default:
 		smblib_dbg(chg, PR_MISC, "Unknown chip version=%x\n",
-				chg->smb_version);
+				chg->chg_param.smb_version);
 		return -EINVAL;
 	}
 
@@ -385,13 +357,12 @@ int smblib_icl_override(struct smb_charger *chg, bool override)
 	}
 	return 0;
 }
-#endif /*VENDOR_EDIT*/
 
 /********************
  * REGISTER GETTERS *
  ********************/
 
-int smblib_get_charge_param(struct smb_charger *chg,
+static int smblib_get_charge_param(struct smb_charger *chg,
 			    struct smb_chg_param *param, int *val_u)
 {
 	int rc = 0;
@@ -410,21 +381,6 @@ int smblib_get_charge_param(struct smb_charger *chg,
 		*val_u = val_raw * param->step_u + param->min_u;
 	smblib_dbg(chg, PR_REGISTER, "%s = %d (0x%02x)\n",
 		   param->name, *val_u, val_raw);
-
-	return rc;
-}
-
-int smblib_get_usb_suspend(struct smb_charger *chg, int *suspend)
-{
-	int rc = 0;
-	u8 temp;
-
-	rc = smblib_read(chg, USBIN_CMD_IL_REG, &temp);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't read USBIN_CMD_IL rc=%d\n", rc);
-		return rc;
-	}
-	*suspend = temp & USBIN_SUSPEND_BIT;
 
 	return rc;
 }
@@ -473,21 +429,11 @@ static const struct apsd_result const smblib_apsd_results[] = {
 		.bit	= OCP_CHARGER_BIT,
 		.pst	= POWER_SUPPLY_TYPE_USB_DCP
 	},
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/11/17
-// Add for float charger to DCP
-	[FLOAT] = {
-		.name	= "FLOAT",
-		.bit	= FLOAT_CHARGER_BIT,
-		.pst	= POWER_SUPPLY_TYPE_USB_FLOAT
-	},
-#else
 	[FLOAT] = {
 		.name	= "FLOAT",
 		.bit	= FLOAT_CHARGER_BIT,
 		.pst	= POWER_SUPPLY_TYPE_USB_DCP
 	},
-#endif /*VENDOR_EDIT*/
 	[HVDCP2] = {
 		.name	= "HVDCP2",
 		.bit	= DCP_CHARGER_BIT | QC_2P0_BIT,
@@ -531,14 +477,8 @@ static const struct apsd_result *smblib_get_apsd_result(struct smb_charger *chg)
 
 	if (apsd_stat & QC_CHARGER_BIT) {
 		/* since its a qc_charger, either return HVDCP3 or HVDCP2 */
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/01/25, sjc Modify for charging */
-		if (result != &smblib_apsd_results[HVDCP3])
-			result = &smblib_apsd_results[HVDCP2];
-#else
 		if (result != &smblib_apsd_results[HVDCP3] && result->bit == (DCP_CHARGER_BIT | QC_2P0_BIT))
 			result = &smblib_apsd_results[HVDCP2];
-#endif
 	}
 
 	return result;
@@ -553,7 +493,7 @@ static int chg_freq_list[] = {
 	1600, 1500, 1400, 1300, 1200,
 };
 
-int smblib_set_chg_freq(struct smb_chg_param *param,
+static int smblib_set_chg_freq(struct smb_chg_param *param,
 				int val_u, u8 *val_raw)
 {
 	u8 i;
@@ -600,7 +540,7 @@ static int smblib_set_opt_freq_buck(struct smb_charger *chg, int fsw_khz)
 	return rc;
 }
 
-int smblib_set_charge_param(struct smb_charger *chg,
+static int smblib_set_charge_param(struct smb_charger *chg,
 			    struct smb_chg_param *param, int val_u)
 {
 	int rc = 0;
@@ -627,19 +567,12 @@ int smblib_set_charge_param(struct smb_charger *chg,
 		return rc;
 	}
 
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/12/23
-// Add for chg registor debug    PVT delete
-	smblib_dbg(chg, PR_REGISTER, "%s = %d (0x%02x)\n",
-		   param->name, val_u, val_raw);
-#else
 	chg_debug("%s : %d (0x%02x)\n", param->name, val_u, val_raw);
-#endif /*VENDOR_EDIT*/
 
 	return rc;
 }
 
-int smblib_set_usb_suspend(struct smb_charger *chg, bool suspend)
+static int smblib_set_usb_suspend(struct smb_charger *chg, bool suspend)
 {
 	int rc = 0;
 	int irq = chg->irq_info[USBIN_ICL_CHANGE_IRQ].irq;
@@ -667,7 +600,7 @@ int smblib_set_usb_suspend(struct smb_charger *chg, bool suspend)
 	return rc;
 }
 
-int smblib_set_dc_suspend(struct smb_charger *chg, bool suspend)
+static int smblib_set_dc_suspend(struct smb_charger *chg, bool suspend)
 {
 	int rc = 0;
 
@@ -686,7 +619,7 @@ static int smblib_set_adapter_allowance(struct smb_charger *chg,
 	int rc = 0;
 
 	/* PM660 only support max. 9V */
-	if (chg->smb_version == PM660_SUBTYPE) {
+	if (chg->chg_param.smb_version == PM660_SUBTYPE) {
 		switch (allowed_voltage) {
 		case USBIN_ADAPTER_ALLOW_12V:
 		case USBIN_ADAPTER_ALLOW_9V_TO_12V:
@@ -819,12 +752,10 @@ static const struct apsd_result *smblib_update_usb_type(struct smb_charger *chg)
 {
 	const struct apsd_result *apsd_result = smblib_get_apsd_result(chg);
 
-#ifdef VENDOR_EDIT
 // wenbin.liu@BSP.CHG.Basic, 2017/09/22
 // Add for chg log
 	chg_debug("***********  Type = %d, PD = %d, R_Type = %d **************\n",
 			apsd_result->pst, chg->pd_active, chg->real_charger_type);
-#endif /*VENDOR_EDIT*/
 
 	/* if PD is active, APSD is disabled so won't have a valid result */
 	if (chg->pd_active) {
@@ -843,11 +774,9 @@ static const struct apsd_result *smblib_update_usb_type(struct smb_charger *chg)
 	smblib_dbg(chg, PR_MISC, "APSD=%s PD=%d\n",
 					apsd_result->name, chg->pd_active);
 
-#ifdef VENDOR_EDIT
 // wenbin.liu@BSP.CHG.Basic, 2017/09/22
 // Add for chg log
 	chg_debug("***********  APSD = %s  **************\n",apsd_result->name);
-#endif /*VENDOR_EDIT*/
 
 	return apsd_result;
 }
@@ -881,41 +810,6 @@ static int smblib_register_notifier(struct smb_charger *chg)
 		smblib_err(chg, "Couldn't register psy notifier rc = %d\n", rc);
 		return rc;
 	}
-
-	return 0;
-}
-
-int smblib_mapping_soc_from_field_value(struct smb_chg_param *param,
-					     int val_u, u8 *val_raw)
-{
-	if (val_u > param->max_u || val_u < param->min_u)
-		return -EINVAL;
-
-	*val_raw = val_u << 1;
-
-	return 0;
-}
-
-int smblib_mapping_cc_delta_to_field_value(struct smb_chg_param *param,
-					   u8 val_raw)
-{
-	int val_u  = val_raw * param->step_u + param->min_u;
-
-	if (val_u > param->max_u)
-		val_u -= param->max_u * 2;
-
-	return val_u;
-}
-
-int smblib_mapping_cc_delta_from_field_value(struct smb_chg_param *param,
-					     int val_u, u8 *val_raw)
-{
-	if (val_u > param->max_u || val_u < param->min_u - param->max_u)
-		return -EINVAL;
-
-	val_u += param->max_u * 2 - param->min_u;
-	val_u %= param->max_u * 2;
-	*val_raw = val_u / param->step_u;
 
 	return 0;
 }
@@ -987,7 +881,7 @@ static void smblib_uusb_removal(struct smb_charger *chg)
 			"Couldn't un-vote DCP from USB ICL rc=%d\n", rc);
 }
 
-void smblib_suspend_on_debug_battery(struct smb_charger *chg)
+static void smblib_suspend_on_debug_battery(struct smb_charger *chg)
 {
 	int rc;
 	union power_supply_propval val;
@@ -1008,7 +902,7 @@ void smblib_suspend_on_debug_battery(struct smb_charger *chg)
 		pr_info("Input suspended: Fake battery\n");
 }
 
-int smblib_rerun_apsd_if_required(struct smb_charger *chg)
+static int smblib_rerun_apsd_if_required(struct smb_charger *chg)
 {
 	union power_supply_propval val;
 	int rc;
@@ -1053,7 +947,7 @@ static int smblib_get_hw_pulse_cnt(struct smb_charger *chg, int *count)
 	int rc;
 	u8 val[2];
 
-	switch (chg->smb_version) {
+	switch (chg->chg_param.smb_version) {
 	case PMI8998_SUBTYPE:
 		rc = smblib_read(chg, QC_PULSE_COUNT_STATUS_REG, val);
 		if (rc) {
@@ -1075,7 +969,7 @@ static int smblib_get_hw_pulse_cnt(struct smb_charger *chg, int *count)
 		break;
 	default:
 		smblib_dbg(chg, PR_PARALLEL, "unknown SMB chip %d\n",
-				chg->smb_version);
+				chg->chg_param.smb_version);
 		return -EINVAL;
 	}
 
@@ -1134,13 +1028,11 @@ static int set_sdp_current(struct smb_charger *chg, int icl_ua)
 		smblib_err(chg, "ICL %duA isn't supported for SDP\n", icl_ua);
 		return -EINVAL;
 	}
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/20, sjc Add for charging */
 	if (icl_ua <= USBIN_150MA)
 		icl_options = 0;
 	else
 		icl_options = USB51_MODE_BIT;
-#endif
 
 	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB &&
 		apsd_result->pst == POWER_SUPPLY_TYPE_USB_FLOAT) {
@@ -1189,18 +1081,16 @@ static int get_sdp_current(struct smb_charger *chg, int *icl_ua)
 	return rc;
 }
 
-int smblib_set_icl_current(struct smb_charger *chg, int icl_ua)
+static int smblib_set_icl_current(struct smb_charger *chg, int icl_ua)
 {
 	int rc = 0;
 	bool override;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/11, sjc Add for charging */
 	int boot_mode = get_boot_mode();
 	if (boot_mode == MSM_BOOT_MODE__RF || boot_mode == MSM_BOOT_MODE__WLAN) {
 		icl_ua = 0;
 	}
-#endif	
 
 	/* suspend and return if 25mA or less is requested */
 	if (icl_ua < USBIN_25MA)
@@ -1268,7 +1158,7 @@ enable_icl_changed_interrupt:
 	return rc;
 }
 
-int smblib_get_icl_current(struct smb_charger *chg, int *icl_ua)
+static int smblib_get_icl_current(struct smb_charger *chg, int *icl_ua)
 {
 	int rc = 0;
 	u8 load_cfg;
@@ -1403,10 +1293,8 @@ static int smblib_hvdcp_enable_vote_callback(struct votable *votable,
 	int rc;
 	u8 val = HVDCP_AUTH_ALG_EN_CFG_BIT | HVDCP_EN_BIT;
 	u8 stat;
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/11, sjc Add for disable HVDCP */
 	hvdcp_enable = 0;
-#endif
 
 	/* vote to enable/disable HW autonomous INOV */
 	vote(chg->hvdcp_hw_inov_dis_votable, client, !hvdcp_enable, 0);
@@ -1416,13 +1304,8 @@ static int smblib_hvdcp_enable_vote_callback(struct votable *votable,
 	 * This ensures only qc 2.0 detection runs but no vbus
 	 * negotiation happens.
 	 */
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/02/28, sjc Modify for disable HVDCP */
 	val = 0;
-#else
-	if (!hvdcp_enable)
-		val = HVDCP_EN_BIT;
-#endif
 
 	rc = smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG,
 				 HVDCP_EN_BIT | HVDCP_AUTH_ALG_EN_CFG_BIT,
@@ -1582,7 +1465,7 @@ static int _smblib_vconn_regulator_enable(struct regulator_dev *rdev)
 	return rc;
 }
 
-int smblib_vconn_regulator_enable(struct regulator_dev *rdev)
+static int smblib_vconn_regulator_enable(struct regulator_dev *rdev)
 {
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int rc = 0;
@@ -1614,7 +1497,7 @@ static int _smblib_vconn_regulator_disable(struct regulator_dev *rdev)
 	return rc;
 }
 
-int smblib_vconn_regulator_disable(struct regulator_dev *rdev)
+static int smblib_vconn_regulator_disable(struct regulator_dev *rdev)
 {
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int rc = 0;
@@ -1632,7 +1515,7 @@ unlock:
 	return rc;
 }
 
-int smblib_vconn_regulator_is_enabled(struct regulator_dev *rdev)
+static int smblib_vconn_regulator_is_enabled(struct regulator_dev *rdev)
 {
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int ret;
@@ -1646,22 +1529,12 @@ int smblib_vconn_regulator_is_enabled(struct regulator_dev *rdev)
 /*****************
  * OTG REGULATOR *
  *****************/
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/08, sjc Add for OTG */
 #define MAX_RETRY		30
-#else
-#define MAX_RETRY		15
-#endif
 
 #define MIN_DELAY_US		2000
 #define MAX_DELAY_US		9000
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/11/10 
-// Delete for otg current max is 1A 
-static int otg_current[] = {250000, 500000, 1000000, 1500000};
-#else
 static int otg_current[] = {250000, 500000, 1000000};
-#endif /*VENDOR_EDIT*/
 static int smblib_enable_otg_wa(struct smb_charger *chg)
 {
 	u8 stat;
@@ -1740,13 +1613,19 @@ static int _smblib_vbus_regulator_enable(struct regulator_dev *rdev)
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int rc;
 
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/08/29, sjc Add for using gpio as OTG ID */
-	struct oppo_chg_chip *chip = g_oppo_chip;
+	union power_supply_propval present;
 
-	if (chip && oppo_usbid_check_is_gpio(chip) && chip->chg_ops->check_chrdet_status())
-		return -EINVAL;
-#endif
+	lockdep_assert_held(&chg->otg_oc_lock);
+	if (chg->vooc_sink)
+		return -EBUSY;
+
+	if (oppo_usbid_check_is_gpio(g_oppo_chip)) {
+		rc = smblib_get_prop_usb_present(chg, &present);
+		if (rc < 0)
+			return rc;
+		if (present.intval)
+			return -EBUSY;
+	}
 
 	smblib_dbg(chg, PR_OTG, "halt 1 in 8 mode\n");
 	rc = smblib_masked_write(chg, OTG_ENG_OTG_CFG_REG,
@@ -1773,26 +1652,25 @@ static int _smblib_vbus_regulator_enable(struct regulator_dev *rdev)
 	return rc;
 }
 
-int smblib_vbus_regulator_enable(struct regulator_dev *rdev)
+static int smblib_vbus_regulator_enable(struct regulator_dev *rdev)
 {
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int rc = 0;
 
 	mutex_lock(&chg->otg_oc_lock);
+	if (chg->vooc_sink) {
+		rc = -EBUSY;
+		goto unlock;
+	}
 	if (chg->otg_en)
 		goto unlock;
 
-	if (!chg->usb_icl_votable) {
-		chg->usb_icl_votable = find_votable("USB_ICL");
-
-		if (!chg->usb_icl_votable)
-			return -EINVAL;
-	}
 	vote(chg->usb_icl_votable, USBIN_USBIN_BOOST_VOTER, true, 0);
-
 	rc = _smblib_vbus_regulator_enable(rdev);
 	if (rc >= 0)
 		chg->otg_en = true;
+	else
+		vote(chg->usb_icl_votable, USBIN_USBIN_BOOST_VOTER, false, 0);
 
 unlock:
 	mutex_unlock(&chg->otg_oc_lock);
@@ -1833,7 +1711,7 @@ static int _smblib_vbus_regulator_disable(struct regulator_dev *rdev)
 	return 0;
 }
 
-int smblib_vbus_regulator_disable(struct regulator_dev *rdev)
+static int smblib_vbus_regulator_disable(struct regulator_dev *rdev)
 {
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int rc = 0;
@@ -1853,7 +1731,7 @@ unlock:
 	return rc;
 }
 
-int smblib_vbus_regulator_is_enabled(struct regulator_dev *rdev)
+static int smblib_vbus_regulator_is_enabled(struct regulator_dev *rdev)
 {
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int ret;
@@ -1868,7 +1746,7 @@ int smblib_vbus_regulator_is_enabled(struct regulator_dev *rdev)
  * BATT PSY GETTERS *
  ********************/
 
-int smblib_get_prop_input_suspend(struct smb_charger *chg,
+static int smblib_get_prop_input_suspend(struct smb_charger *chg,
 				  union power_supply_propval *val)
 {
 	val->intval
@@ -1877,7 +1755,7 @@ int smblib_get_prop_input_suspend(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_batt_present(struct smb_charger *chg,
+static int smblib_get_prop_batt_present(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	int rc;
@@ -1895,7 +1773,7 @@ int smblib_get_prop_batt_present(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_batt_capacity(struct smb_charger *chg,
+static int smblib_get_prop_batt_capacity(struct smb_charger *chg,
 				  union power_supply_propval *val)
 {
 	int rc = -EINVAL;
@@ -1911,7 +1789,7 @@ int smblib_get_prop_batt_capacity(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_batt_status(struct smb_charger *chg,
+static int smblib_get_prop_batt_status(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	union power_supply_propval pval = {0, };
@@ -2005,7 +1883,7 @@ int smblib_get_prop_batt_status(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_batt_charge_type(struct smb_charger *chg,
+static int smblib_get_prop_batt_charge_type(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	int rc;
@@ -2037,7 +1915,7 @@ int smblib_get_prop_batt_charge_type(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_batt_health(struct smb_charger *chg,
+static int smblib_get_prop_batt_health(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	union power_supply_propval pval;
@@ -2086,14 +1964,14 @@ done:
 	return rc;
 }
 
-int smblib_get_prop_system_temp_level(struct smb_charger *chg,
+static int smblib_get_prop_system_temp_level(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	val->intval = chg->system_temp_level;
 	return 0;
 }
 
-int smblib_get_prop_input_current_limited(struct smb_charger *chg,
+static int smblib_get_prop_input_current_limited(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	u8 stat;
@@ -2113,7 +1991,7 @@ int smblib_get_prop_input_current_limited(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_batt_voltage_now(struct smb_charger *chg,
+static int smblib_get_prop_batt_voltage_now(struct smb_charger *chg,
 				     union power_supply_propval *val)
 {
 	int rc;
@@ -2126,20 +2004,7 @@ int smblib_get_prop_batt_voltage_now(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_batt_current_now(struct smb_charger *chg,
-				     union power_supply_propval *val)
-{
-	int rc;
-
-	if (!chg->bms_psy)
-		return -EINVAL;
-
-	rc = power_supply_get_property(chg->bms_psy,
-				       POWER_SUPPLY_PROP_CURRENT_NOW, val);
-	return rc;
-}
-
-int smblib_get_prop_batt_temp(struct smb_charger *chg,
+static int smblib_get_prop_batt_temp(struct smb_charger *chg,
 			      union power_supply_propval *val)
 {
 	int rc;
@@ -2152,7 +2017,7 @@ int smblib_get_prop_batt_temp(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_batt_charge_done(struct smb_charger *chg,
+static int smblib_get_prop_batt_charge_done(struct smb_charger *chg,
 					union power_supply_propval *val)
 {
 	int rc;
@@ -2170,7 +2035,7 @@ int smblib_get_prop_batt_charge_done(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_charge_qnovo_enable(struct smb_charger *chg,
+static int smblib_get_prop_charge_qnovo_enable(struct smb_charger *chg,
 				  union power_supply_propval *val)
 {
 	int rc;
@@ -2187,27 +2052,11 @@ int smblib_get_prop_charge_qnovo_enable(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_batt_charge_counter(struct smb_charger *chg,
-				     union power_supply_propval *val)
-{
-	int rc = 0;
-
-	if (!chg->bms_psy) {
-		val->intval = g_oppo_chip->ui_soc * g_oppo_chip->batt_capacity_mah * 1000/100;
-		return rc;
-//		return -EINVAL;
-	}
-
-	rc = power_supply_get_property(chg->bms_psy,
-				       POWER_SUPPLY_PROP_CHARGE_COUNTER, val);
-	return rc;
-}
-
 /***********************
  * BATTERY PSY SETTERS *
  ***********************/
 
-int smblib_set_prop_input_suspend(struct smb_charger *chg,
+static int smblib_set_prop_input_suspend(struct smb_charger *chg,
 				  const union power_supply_propval *val)
 {
 	int rc;
@@ -2231,7 +2080,7 @@ int smblib_set_prop_input_suspend(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_batt_capacity(struct smb_charger *chg,
+static int smblib_set_prop_batt_capacity(struct smb_charger *chg,
 				  const union power_supply_propval *val)
 {
 	chg->fake_capacity = val->intval;
@@ -2241,7 +2090,7 @@ int smblib_set_prop_batt_capacity(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_set_prop_system_temp_level(struct smb_charger *chg,
+static int smblib_set_prop_system_temp_level(struct smb_charger *chg,
 				const union power_supply_propval *val)
 {
 	if (val->intval < 0)
@@ -2271,7 +2120,7 @@ int smblib_set_prop_system_temp_level(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_set_prop_charge_qnovo_enable(struct smb_charger *chg,
+static int smblib_set_prop_charge_qnovo_enable(struct smb_charger *chg,
 				  const union power_supply_propval *val)
 {
 	int rc = 0;
@@ -2287,14 +2136,14 @@ int smblib_set_prop_charge_qnovo_enable(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_input_current_limited(struct smb_charger *chg,
+static int smblib_set_prop_input_current_limited(struct smb_charger *chg,
 				const union power_supply_propval *val)
 {
 	chg->fake_input_current_limited = val->intval;
 	return 0;
 }
 
-int smblib_rerun_aicl(struct smb_charger *chg)
+static int smblib_rerun_aicl(struct smb_charger *chg)
 {
 	int rc, settled_icl_ua;
 	u8 stat;
@@ -2354,7 +2203,7 @@ static int smblib_dm_pulse(struct smb_charger *chg)
 	return rc;
 }
 
-int smblib_dp_dm(struct smb_charger *chg, int val)
+static int smblib_dp_dm(struct smb_charger *chg, int val)
 {
 	int target_icl_ua, rc = 0;
 	union power_supply_propval pval;
@@ -2413,7 +2262,7 @@ int smblib_dp_dm(struct smb_charger *chg, int val)
 	return rc;
 }
 
-int smblib_disable_hw_jeita(struct smb_charger *chg, bool disable)
+static int smblib_disable_hw_jeita(struct smb_charger *chg, bool disable)
 {
 	int rc;
 	u8 mask;
@@ -2440,23 +2289,7 @@ int smblib_disable_hw_jeita(struct smb_charger *chg, bool disable)
  * DC PSY GETTERS *
  *******************/
 
-int smblib_get_prop_dc_present(struct smb_charger *chg,
-				union power_supply_propval *val)
-{
-	int rc;
-	u8 stat;
-
-	rc = smblib_read(chg, DCIN_BASE + INT_RT_STS_OFFSET, &stat);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't read DCIN_RT_STS rc=%d\n", rc);
-		return rc;
-	}
-
-	val->intval = (bool)(stat & DCIN_PLUGIN_RT_STS_BIT);
-	return 0;
-}
-
-int smblib_get_prop_dc_online(struct smb_charger *chg,
+static int smblib_get_prop_dc_online(struct smb_charger *chg,
 			       union power_supply_propval *val)
 {
 	int rc = 0;
@@ -2482,31 +2315,15 @@ int smblib_get_prop_dc_online(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_dc_current_max(struct smb_charger *chg,
-				    union power_supply_propval *val)
-{
-	val->intval = get_effective_result_locked(chg->dc_icl_votable);
-	return 0;
-}
-
 /*******************
  * DC PSY SETTERS *
  * *****************/
-
-int smblib_set_prop_dc_current_max(struct smb_charger *chg,
-				    const union power_supply_propval *val)
-{
-	int rc;
-
-	rc = vote(chg->dc_icl_votable, USER_VOTER, true, val->intval);
-	return rc;
-}
 
 /*******************
  * USB PSY GETTERS *
  *******************/
 
-int smblib_get_prop_usb_present(struct smb_charger *chg,
+static int smblib_get_prop_usb_present(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	int rc;
@@ -2522,18 +2339,15 @@ int smblib_get_prop_usb_present(struct smb_charger *chg,
 	return 0;
 }
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/04/05, sjc Add for charging */
 /*  when set USBIN_SUSPEND_BIT, use present instead of online */
 static bool usb_online_status = false;
-#endif
-int smblib_get_prop_usb_online(struct smb_charger *chg,
+static int smblib_get_prop_usb_online(struct smb_charger *chg,
 			       union power_supply_propval *val)
 {
 	int rc = 0;
 	u8 stat;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/04/05, sjc Add for charging */
 	if (usb_online_status == true) {
 		rc = smblib_read(chg, USBIN_BASE + INT_RT_STS_OFFSET, &stat);
@@ -2545,14 +2359,11 @@ int smblib_get_prop_usb_online(struct smb_charger *chg,
 		val->intval = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
 		return rc;
 	}
-#endif /*VENDOR_EDIT*/
 
 	if (get_client_vote_locked(chg->usb_icl_votable, USER_VOTER) == 0) {
 		val->intval = false;
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/04/04, sjc Add for debug */
 		chg_debug(": false\n");
-#endif
 		return rc;
 	}
 
@@ -2571,13 +2382,13 @@ int smblib_get_prop_usb_online(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_usb_voltage_max(struct smb_charger *chg,
+static int smblib_get_prop_usb_voltage_max(struct smb_charger *chg,
 				    union power_supply_propval *val)
 {
 	switch (chg->real_charger_type) {
 	case POWER_SUPPLY_TYPE_USB_HVDCP:
 	case POWER_SUPPLY_TYPE_USB_PD:
-		if (chg->smb_version == PM660_SUBTYPE)
+		if (chg->chg_param.smb_version == PM660_SUBTYPE)
 			val->intval = MICRO_9V;
 		else
 			val->intval = MICRO_12V;
@@ -2590,7 +2401,7 @@ int smblib_get_prop_usb_voltage_max(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_usb_voltage_now(struct smb_charger *chg,
+static int smblib_get_prop_usb_voltage_now(struct smb_charger *chg,
 				    union power_supply_propval *val)
 {
 	int rc = 0;
@@ -2609,7 +2420,7 @@ int smblib_get_prop_usb_voltage_now(struct smb_charger *chg,
 	return iio_read_channel_processed(chg->iio.usbin_v_chan, &val->intval);
 }
 
-int smblib_get_prop_usb_current_now(struct smb_charger *chg,
+static int smblib_get_prop_usb_current_now(struct smb_charger *chg,
 				    union power_supply_propval *val)
 {
 	int rc = 0;
@@ -2628,7 +2439,7 @@ int smblib_get_prop_usb_current_now(struct smb_charger *chg,
 	return iio_read_channel_processed(chg->iio.usbin_i_chan, &val->intval);
 }
 
-int smblib_get_prop_charger_temp(struct smb_charger *chg,
+static int smblib_get_prop_charger_temp(struct smb_charger *chg,
 				 union power_supply_propval *val)
 {
 	int rc;
@@ -2645,7 +2456,7 @@ int smblib_get_prop_charger_temp(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_charger_temp_max(struct smb_charger *chg,
+static int smblib_get_prop_charger_temp_max(struct smb_charger *chg,
 				    union power_supply_propval *val)
 {
 	int rc;
@@ -2662,7 +2473,7 @@ int smblib_get_prop_charger_temp_max(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_typec_cc_orientation(struct smb_charger *chg,
+static int smblib_get_prop_typec_cc_orientation(struct smb_charger *chg,
 					 union power_supply_propval *val)
 {
 	if (chg->typec_status[3] & CC_ATTACHED_BIT)
@@ -2729,7 +2540,7 @@ static int smblib_get_prop_typec_mode(struct smb_charger *chg)
 		return smblib_get_prop_ufp_mode(chg);
 }
 
-int smblib_get_prop_typec_power_role(struct smb_charger *chg,
+static int smblib_get_prop_typec_power_role(struct smb_charger *chg,
 				     union power_supply_propval *val)
 {
 	int rc = 0;
@@ -2769,21 +2580,21 @@ int smblib_get_prop_typec_power_role(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_get_prop_pd_allowed(struct smb_charger *chg,
+static int smblib_get_prop_pd_allowed(struct smb_charger *chg,
 			       union power_supply_propval *val)
 {
 	val->intval = get_effective_result(chg->pd_allowed_votable);
 	return 0;
 }
 
-int smblib_get_prop_input_current_settled(struct smb_charger *chg,
+static int smblib_get_prop_input_current_settled(struct smb_charger *chg,
 					  union power_supply_propval *val)
 {
 	return smblib_get_charge_param(chg, &chg->param.icl_stat, &val->intval);
 }
 
 #define HVDCP3_STEP_UV	200000
-int smblib_get_prop_input_voltage_settled(struct smb_charger *chg,
+static int smblib_get_prop_input_voltage_settled(struct smb_charger *chg,
 						union power_supply_propval *val)
 {
 	int rc, pulses;
@@ -2809,14 +2620,14 @@ int smblib_get_prop_input_voltage_settled(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_pd_in_hard_reset(struct smb_charger *chg,
+static int smblib_get_prop_pd_in_hard_reset(struct smb_charger *chg,
 			       union power_supply_propval *val)
 {
 	val->intval = chg->pd_hard_reset;
 	return 0;
 }
 
-int smblib_get_pe_start(struct smb_charger *chg,
+static int smblib_get_pe_start(struct smb_charger *chg,
 			       union power_supply_propval *val)
 {
 	/*
@@ -2829,7 +2640,7 @@ int smblib_get_pe_start(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_die_health(struct smb_charger *chg,
+static int smblib_get_prop_die_health(struct smb_charger *chg,
 						union power_supply_propval *val)
 {
 	int rc;
@@ -2865,13 +2676,7 @@ int smblib_get_prop_die_health(struct smb_charger *chg,
 
 #define SDP_CURRENT_UA			500000
 #define CDP_CURRENT_UA			1500000
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/11/27 
-// Delete for oppo dcp 2A 
-#define DCP_CURRENT_UA			1500000
-#else
 #define DCP_CURRENT_UA			2000000
-#endif /*VENDOR_EDIT*/
 #define HVDCP_CURRENT_UA		3000000
 #define TYPEC_DEFAULT_CURRENT_UA	900000
 #define TYPEC_MEDIUM_CURRENT_UA		1500000
@@ -2898,7 +2703,7 @@ static int get_rp_based_dcp_current(struct smb_charger *chg, int typec_mode)
  * USB PSY SETTERS *
  * *****************/
 
-int smblib_set_prop_pd_current_max(struct smb_charger *chg,
+static int smblib_set_prop_pd_current_max(struct smb_charger *chg,
 				    const union power_supply_propval *val)
 {
 	int rc;
@@ -2952,7 +2757,7 @@ static int smblib_handle_usb_current(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_sdp_current_max(struct smb_charger *chg,
+static int smblib_set_prop_sdp_current_max(struct smb_charger *chg,
 				    const union power_supply_propval *val)
 {
 	int rc = 0;
@@ -2970,7 +2775,7 @@ int smblib_set_prop_sdp_current_max(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_boost_current(struct smb_charger *chg,
+static int smblib_set_prop_boost_current(struct smb_charger *chg,
 				    const union power_supply_propval *val)
 {
 	int rc = 0;
@@ -2988,7 +2793,7 @@ int smblib_set_prop_boost_current(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_typec_power_role(struct smb_charger *chg,
+static int smblib_set_prop_typec_power_role(struct smb_charger *chg,
 				     const union power_supply_propval *val)
 {
 	int rc = 0;
@@ -3039,7 +2844,7 @@ int smblib_set_prop_typec_power_role(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_pd_voltage_min(struct smb_charger *chg,
+static int smblib_set_prop_pd_voltage_min(struct smb_charger *chg,
 				    const union power_supply_propval *val)
 {
 	int rc, min_uv;
@@ -3058,7 +2863,7 @@ int smblib_set_prop_pd_voltage_min(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_pd_voltage_max(struct smb_charger *chg,
+static int smblib_set_prop_pd_voltage_max(struct smb_charger *chg,
 				    const union power_supply_propval *val)
 {
 	int rc, max_uv;
@@ -3076,7 +2881,7 @@ int smblib_set_prop_pd_voltage_max(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_pd_active(struct smb_charger *chg,
+static int smblib_set_prop_pd_active(struct smb_charger *chg,
 			      const union power_supply_propval *val)
 {
 	int rc;
@@ -3174,7 +2979,7 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_set_prop_ship_mode(struct smb_charger *chg,
+static int smblib_set_prop_ship_mode(struct smb_charger *chg,
 				const union power_supply_propval *val)
 {
 	int rc;
@@ -3190,7 +2995,7 @@ int smblib_set_prop_ship_mode(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_reg_block_update(struct smb_charger *chg,
+static int smblib_reg_block_update(struct smb_charger *chg,
 				struct reg_info *entry)
 {
 	int rc = 0;
@@ -3217,7 +3022,7 @@ int smblib_reg_block_update(struct smb_charger *chg,
 	return rc;
 }
 
-int smblib_reg_block_restore(struct smb_charger *chg,
+static int smblib_reg_block_restore(struct smb_charger *chg,
 				struct reg_info *entry)
 {
 	int rc = 0;
@@ -3328,7 +3133,7 @@ static int smblib_cc2_sink_removal_exit(struct smb_charger *chg)
 	return 0;
 }
 
-int smblib_set_prop_pd_in_hard_reset(struct smb_charger *chg,
+static int smblib_set_prop_pd_in_hard_reset(struct smb_charger *chg,
 				const union power_supply_propval *val)
 {
 	int rc = 0;
@@ -3398,7 +3203,7 @@ static int smblib_recover_from_soft_jeita(struct smb_charger *chg)
 /***********************
 * USB MAIN PSY GETTERS *
 *************************/
-int smblib_get_prop_fcc_delta(struct smb_charger *chg,
+static int smblib_get_prop_fcc_delta(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	int rc, jeita_cc_delta_ua = 0;
@@ -3416,7 +3221,7 @@ int smblib_get_prop_fcc_delta(struct smb_charger *chg,
 /***********************
 * USB MAIN PSY SETTERS *
 *************************/
-int smblib_get_charge_current(struct smb_charger *chg,
+static int smblib_get_charge_current(struct smb_charger *chg,
 				int *total_current_ua)
 {
 	const struct apsd_result *apsd_result = smblib_get_apsd_result(chg);
@@ -3509,23 +3314,11 @@ int smblib_get_charge_current(struct smb_charger *chg,
  * PARALLEL PSY GETTERS *
  ************************/
 
-int smblib_get_prop_slave_current_now(struct smb_charger *chg,
-		union power_supply_propval *pval)
-{
-	if (IS_ERR_OR_NULL(chg->iio.batt_i_chan))
-		chg->iio.batt_i_chan = iio_channel_get(chg->dev, "batt_i");
-
-	if (IS_ERR(chg->iio.batt_i_chan))
-		return PTR_ERR(chg->iio.batt_i_chan);
-
-	return iio_read_channel_processed(chg->iio.batt_i_chan, &pval->intval);
-}
-
 /**********************
  * INTERRUPT HANDLERS *
  **********************/
 
-irqreturn_t smblib_handle_debug(int irq, void *data)
+static irqreturn_t smblib_handle_debug(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -3535,7 +3328,7 @@ irqreturn_t smblib_handle_debug(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-irqreturn_t smblib_handle_otg_overcurrent(int irq, void *data)
+static irqreturn_t smblib_handle_otg_overcurrent(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -3562,7 +3355,7 @@ irqreturn_t smblib_handle_otg_overcurrent(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-irqreturn_t smblib_handle_chg_state_change(int irq, void *data)
+static irqreturn_t smblib_handle_chg_state_change(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -3583,7 +3376,7 @@ irqreturn_t smblib_handle_chg_state_change(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-irqreturn_t smblib_handle_batt_temp_changed(int irq, void *data)
+static irqreturn_t smblib_handle_batt_temp_changed(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -3601,7 +3394,7 @@ irqreturn_t smblib_handle_batt_temp_changed(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-irqreturn_t smblib_handle_batt_psy_changed(int irq, void *data)
+static irqreturn_t smblib_handle_batt_psy_changed(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -3611,17 +3404,7 @@ irqreturn_t smblib_handle_batt_psy_changed(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-irqreturn_t smblib_handle_usb_psy_changed(int irq, void *data)
-{
-	struct smb_irq_data *irq_data = data;
-	struct smb_charger *chg = irq_data->parent_data;
-
-	smblib_dbg(chg, PR_INTERRUPT, "IRQ: %s\n", irq_data->name);
-	power_supply_changed(chg->usb_psy);
-	return IRQ_HANDLED;
-}
-
-irqreturn_t smblib_handle_usbin_uv(int irq, void *data)
+static irqreturn_t smblib_handle_usbin_uv(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -3644,12 +3427,12 @@ static void smblib_micro_usb_plugin(struct smb_charger *chg, bool vbus_rising)
 	} else {
 		chg->typec_present = 0;
 		smblib_update_usb_type(chg);
-		extcon_set_cable_state_(chg->extcon, EXTCON_USB, false);
+		extcon_set_state_sync(chg->extcon, EXTCON_USB, false);
 		smblib_uusb_removal(chg);
 	}
 }
 
-void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
+static void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 {
 	int rc;
 	u8 stat;
@@ -3668,7 +3451,6 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 	if (vbus_rising) {
 		smblib_cc2_sink_removal_exit(chg);
 	} else {
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/22, sjc Add for charging */
 		oppo_vooc_reset_fastchg_after_usbout();
 		if (oppo_vooc_get_fastchg_started() == false && g_oppo_chip) {
@@ -3679,7 +3461,6 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 			oppo_chg_wake_update_work();
 		}
 		chg->pre_current_ma = -1;
-#endif	
 		smblib_cc2_sink_removal_enter(chg);
 		if (chg->wa_flags & BOOST_BACK_WA) {
 			data = chg->irq_info[SWITCH_POWER_OK_IRQ].irq_data;
@@ -3695,7 +3476,6 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 		}
 	}
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/25, sjc Add for charging */
 	if (vbus_rising) {
 		cancel_delayed_work_sync(&chg->chg_monitor_work);
@@ -3703,7 +3483,6 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 	} else {
 		cancel_delayed_work_sync(&chg->chg_monitor_work);
 	}
-#endif
 
 	if (vbus_rising) {
 		chg_debug("Call Tp switch 1\n");
@@ -3714,18 +3493,11 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 	}
 
 	power_supply_changed(chg->usb_psy);
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/09/24
-// Add for charging	
-	smblib_dbg(chg, PR_INTERRUPT, "IRQ: usbin-plugin %s\n",
-					vbus_rising ? "attached" : "detached");
-#else
 	chg_debug(" Usb_Handle_Plug >>  %s  << \n", (vbus_rising ? "In" : "Out"));
-#endif /*VENDOR_EDIT*/	
 }
 
 #define PL_DELAY_MS			30000
-void smblib_usb_plugin_locked(struct smb_charger *chg)
+static void smblib_usb_plugin_locked(struct smb_charger *chg)
 {
 	int rc;
 	u8 stat;
@@ -3753,7 +3525,6 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 		schedule_delayed_work(&chg->pl_enable_work,
 					msecs_to_jiffies(PL_DELAY_MS));
 	} else {
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/22, sjc Add for charging */
 		oppo_vooc_reset_fastchg_after_usbout();
 		if (oppo_vooc_get_fastchg_started() == false && g_oppo_chip) {
@@ -3764,7 +3535,6 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 			oppo_chg_wake_update_work();
 		}
 		chg->pre_current_ma = -1;
-#endif
 
 		if (chg->wa_flags & BOOST_BACK_WA) {
 			data = chg->irq_info[SWITCH_POWER_OK_IRQ].irq_data;
@@ -3787,7 +3557,6 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 	if (chg->micro_usb_mode)
 		smblib_micro_usb_plugin(chg, vbus_rising);
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/25, sjc Add for charging */
 	if (vbus_rising) {
 		cancel_delayed_work_sync(&chg->chg_monitor_work);
@@ -3795,7 +3564,6 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 	} else {
 		cancel_delayed_work_sync(&chg->chg_monitor_work);
 	}
-#endif
 
 	if (vbus_rising) {
 		chg_debug("Call Tp switch 1\n");
@@ -3806,18 +3574,11 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 	}
 
 	power_supply_changed(chg->usb_psy);
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/09/24
-// Add for charging
-	smblib_dbg(chg, PR_INTERRUPT, "IRQ: usbin-plugin %s\n",
-				vbus_rising ? "attached" : "detached");
-#else
 	chg_debug(" Usb_Handle_Plug >>  %s  << \n", (vbus_rising ? "In" : "Out"));
-#endif /*VENDOR_EDIT*/
 
 }
 
-irqreturn_t smblib_handle_usb_plugin(int irq, void *data)
+static irqreturn_t smblib_handle_usb_plugin(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -3834,7 +3595,7 @@ irqreturn_t smblib_handle_usb_plugin(int irq, void *data)
 
 #define USB_WEAK_INPUT_UA	1400000
 #define ICL_CHANGE_DELAY_MS	1000
-irqreturn_t smblib_handle_icl_change(int irq, void *data)
+static irqreturn_t smblib_handle_icl_change(int irq, void *data)
 {
 	u8 stat;
 	int rc, settled_ua, delay = ICL_CHANGE_DELAY_MS;
@@ -4075,30 +3836,15 @@ static void smblib_force_legacy_icl(struct smb_charger *chg, int pst)
 	}
 }
 
-static void smblib_notify_extcon_props(struct smb_charger *chg)
-{
-	union power_supply_propval val;
-
-	smblib_get_prop_typec_cc_orientation(chg, &val);
-	extcon_set_cable_state_(chg->extcon, EXTCON_USB_CC,
-					(val.intval == 2) ? 1 : 0);
-	extcon_set_cable_state_(chg->extcon, EXTCON_USB_SPEED, true);
-}
-
 static void smblib_notify_device_mode(struct smb_charger *chg, bool enable)
 {
-	if (enable)
-		smblib_notify_extcon_props(chg);
-
-	extcon_set_cable_state_(chg->extcon, EXTCON_USB, enable);
+	extcon_set_state_sync(chg->extcon, EXTCON_USB, enable);
 }
 
 static void smblib_notify_usb_host(struct smb_charger *chg, bool enable)
 {
-	if (enable)
-		smblib_notify_extcon_props(chg);
-
-	extcon_set_cable_state_(chg->extcon, EXTCON_USB_HOST, enable);
+	if (!chg->micro_usb_mode)
+		extcon_set_state_sync(chg->extcon, EXTCON_USB_HOST, enable);
 }
 
 #define HVDCP_DET_MS 2500
@@ -4118,7 +3864,7 @@ static void smblib_handle_apsd_done(struct smb_charger *chg, bool rising)
 	case SDP_CHARGER_BIT:
 	case CDP_CHARGER_BIT:
 		if (chg->micro_usb_mode)
-			extcon_set_cable_state_(chg->extcon, EXTCON_USB,
+			extcon_set_state_sync(chg->extcon, EXTCON_USB,
 					true);
 		if (chg->use_extcon)
 			smblib_notify_device_mode(chg, true);
@@ -4137,17 +3883,10 @@ static void smblib_handle_apsd_done(struct smb_charger *chg, bool rising)
 		break;
 	}
 
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Vooc/Basic/Gauge, 2017/09/24
-// Add for charging
-	smblib_dbg(chg, PR_INTERRUPT, "IRQ: apsd-done rising; %s detected\n",
-		   apsd_result->name);
-#else
 	chg_debug("IRQ: apsd-done rising;  %s  detected\n",apsd_result->name);
-#endif /*VENDOR_EDIT*/
 }
 
-irqreturn_t smblib_handle_usb_source_change(int irq, void *data)
+static irqreturn_t smblib_handle_usb_source_change(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -4168,28 +3907,19 @@ irqreturn_t smblib_handle_usb_source_change(int irq, void *data)
 		 * Force re-run APSD to handle slow insertion related
 		 * charger-mis-detection.
 		 */
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/06/19, sjc Modify to rerun apsd */
-		chg->uusb_apsd_rerun_done = true;
-		smblib_rerun_apsd(chg);
-		return IRQ_HANDLED;
-#else
 		smblib_read(chg, APSD_RESULT_STATUS_REG, &reg_value);
 		if (reg_value & (CDP_CHARGER_BIT | SDP_CHARGER_BIT)) {
 			chg->uusb_apsd_rerun_done = true;
 			smblib_rerun_apsd(chg);
 			return IRQ_HANDLED;
 		}
-#endif
 	}
 	smblib_handle_apsd_done(chg,
 		(bool)(stat & APSD_DTC_STATUS_DONE_BIT));
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/25, sjc Add for charging */
 	if ((bool)(stat & APSD_DTC_STATUS_DONE_BIT))
 		oppo_chg_wake_update_work();
-#endif
 
 	smblib_handle_hvdcp_detect_done(chg,
 		(bool)(stat & QC_CHARGER_BIT));
@@ -4503,9 +4233,8 @@ static void smblib_usb_typec_change(struct smb_charger *chg)
 	power_supply_changed(chg->usb_psy);
 }
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/07/31, sjc Add for using gpio as OTG ID*/
-irqreturn_t usbid_change_handler(int irq, void *data)
+static irqreturn_t usbid_change_handler(int irq, void *data)
 {
 	struct oppo_chg_chip *chip = data;
 	struct smb_charger *chg = &chip->pmic_spmi.smb2_chip->chg;
@@ -4525,9 +4254,8 @@ irqreturn_t usbid_change_handler(int irq, void *data)
 
 	return IRQ_HANDLED;
 }
-#endif
 
-irqreturn_t smblib_handle_usb_typec_change(int irq, void *data)
+static irqreturn_t smblib_handle_usb_typec_change(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -4554,20 +4282,18 @@ irqreturn_t smblib_handle_usb_typec_change(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-irqreturn_t smblib_handle_dc_plugin(int irq, void *data)
+static irqreturn_t smblib_handle_dc_plugin(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/05/09, sjc Add for charging */
 	if (chg->dc_psy)
-#endif
-	power_supply_changed(chg->dc_psy);
+		power_supply_changed(chg->dc_psy);
 	return IRQ_HANDLED;
 }
 
-irqreturn_t smblib_handle_high_duty_cycle(int irq, void *data)
+static irqreturn_t smblib_handle_high_duty_cycle(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -4590,7 +4316,7 @@ static void smblib_bb_removal_work(struct work_struct *work)
 //#define BOOST_BACK_UNVOTE_DELAY_MS		750
 //#define BOOST_BACK_STORM_COUNT			3
 #define WEAK_CHG_STORM_COUNT			8
-irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
+static irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -4616,49 +4342,18 @@ irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
 		return IRQ_HANDLED;
 
 	if (is_storming(&irq_data->storm_data)) {
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/12/29
-// Add for  add  android N code
-		/* This could be a weak charger reduce ICL */
-		if (!is_client_vote_enabled(chg->usb_icl_votable,
-						WEAK_CHARGER_VOTER)) {
-			smblib_err(chg,
-				"Weak charger detected: voting %dmA ICL\n",
-				*chg->weak_chg_icl_ua / 1000);
-			vote(chg->usb_icl_votable, WEAK_CHARGER_VOTER,
-					true, *chg->weak_chg_icl_ua);
-			/*
-			 * reset storm data and set the storm threshold
-			 * to 3 for reverse boost detection.
-			 */
-			update_storm_count(wdata, BOOST_BACK_STORM_COUNT);
-		} else {
-			smblib_err(chg,
-				"Reverse boost detected: voting 0mA to suspend input\n");
-			vote(chg->usb_icl_votable, BOOST_BACK_VOTER, true, 0);
-			vote(chg->awake_votable, BOOST_BACK_VOTER, true, 0);
-			/*
-			 * Remove the boost-back vote after a delay, to avoid
-			 * permanently suspending the input if the boost-back
-			 * condition is unintentionally hit.
-			 */
-			schedule_delayed_work(&chg->bb_removal_work,
-				msecs_to_jiffies(BOOST_BACK_UNVOTE_DELAY_MS));
-		}
-#else
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/05/13, sjc Modify for charging */
 		if (printk_ratelimit())
 			smblib_err(chg, "Reverse boost detected: voting 0mA to suspend input\n");
 		if (chg->real_charger_type != POWER_SUPPLY_TYPE_USB_CDP
 				&& chg->real_charger_type != POWER_SUPPLY_TYPE_USB)
 			vote(chg->usb_icl_votable, BOOST_BACK_VOTER, true, 0);
-#endif /*VENDOR_EDIT*/
 	}
 
 	return IRQ_HANDLED;
 }
 
-irqreturn_t smblib_handle_wdog_bark(int irq, void *data)
+static irqreturn_t smblib_handle_wdog_bark(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
@@ -4681,14 +4376,14 @@ irqreturn_t smblib_handle_wdog_bark(int irq, void *data)
  * that call interrupt functions
 ***************/
 
-int smblib_get_prop_pr_swap_in_progress(struct smb_charger *chg,
+static int smblib_get_prop_pr_swap_in_progress(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	val->intval = chg->pr_swap_in_progress;
 	return 0;
 }
 
-int smblib_set_prop_pr_swap_in_progress(struct smb_charger *chg,
+static int smblib_set_prop_pr_swap_in_progress(struct smb_charger *chg,
 				const union power_supply_propval *val)
 {
 	int rc;
@@ -4709,69 +4404,94 @@ int smblib_set_prop_pr_swap_in_progress(struct smb_charger *chg,
 /***************
  * Work Queues *
  ***************/
-static void smblib_uusb_otg_work(struct work_struct *work)
+static int smblib_get_host_id(struct smb_charger *chg)
 {
-	struct smb_charger *chg = container_of(work, struct smb_charger,
-						uusb_otg_work.work);
 	int rc;
 	u8 stat;
-	bool otg;
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/03/03, sjc Add for charging */
-	static bool otg_status = 0;
-#endif
 
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/07/31, sjc Modify for using gpio as OTG ID*/
-	struct oppo_chg_chip *chip = g_oppo_chip;
-	union power_supply_propval ret = {0,};
-
-	chg->usb_psy_desc.get_property(chg->usb_psy, POWER_SUPPLY_PROP_OTG_SWITCH, &ret);
-
-	if (oppo_usbid_check_is_gpio(chip) == true) {
-		if (ret.intval == false)
-			otg = 0;
-		else
-			otg = !gpio_get_value(chip->normalchg_gpio.usbid_gpio);
-		/*the following 3 lines are just for compling*/
-		rc = stat = 0;
-		if (rc != 0)
-			goto out;
-	} else {
-		rc = smblib_read(chg, TYPE_C_STATUS_3_REG, &stat);
-		if (rc < 0) {
-			chg_err("Couldn't read TYPE_C_STATUS_3 rc=%d\n", rc);
-			goto out;
-		}
-
-		otg = !!(stat & (U_USB_GND_NOVBUS_BIT | U_USB_GND_BIT));
+	if (oppo_usbid_check_is_gpio(g_oppo_chip)) {
+		rc = gpio_get_value_cansleep(g_oppo_chip->normalchg_gpio.usbid_gpio);
+		return rc < 0 ? rc : !rc;
 	}
-#else
+
 	rc = smblib_read(chg, TYPE_C_STATUS_3_REG, &stat);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't read TYPE_C_STATUS_3 rc=%d\n", rc);
+	if (rc < 0)
+		return rc;
+	return !!(stat & (U_USB_GND_NOVBUS_BIT | U_USB_GND_BIT));
+}
+
+/*
+ * The MCU mux and USB host share the Micro-USB port. Check the physical ID,
+ * published host state and the boost command/status under the regulator lock.
+ * The caller restores the normal data path before dropping its reservation.
+ */
+int oppo_smb2_set_vooc_sink(bool enable)
+{
+	struct smb_charger *chg = smp_load_acquire(&vooc_smb);
+	union power_supply_propval present;
+	int rc = 0;
+	u8 cmd, status;
+
+	if (!chg)
+		return enable ? -ENODEV : 0;
+
+	mutex_lock(&chg->otg_oc_lock);
+	if (chg->vooc_sink == enable)
+		goto out;
+	if (!enable) {
+		chg->vooc_sink = false;
+		mod_delayed_work(system_wq, &chg->uusb_otg_work, 0);
 		goto out;
 	}
 
-	otg = !!(stat & (U_USB_GND_NOVBUS_BIT | U_USB_GND_BIT));
-#endif
-
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/03/01, sjc Add for charging */
-	if (otg_status ^ otg) {
-		otg_status = otg;
-		chg_debug("smblib_handle_usb_typec_change_for_uusb: [%d]\n", otg_status);
+	rc = smblib_get_prop_usb_present(chg, &present);
+	if (rc < 0)
+		goto out;
+	if (!present.intval) {
+		rc = -ENODEV;
+		goto out;
 	}
-#endif
-	extcon_set_cable_state_(chg->extcon, EXTCON_USB_HOST, otg);
-	smblib_dbg(chg, PR_REGISTER, "TYPE_C_STATUS_3 = 0x%02x OTG=%d\n",
-			stat, otg);
-	power_supply_changed(chg->usb_psy);
-
+	rc = smblib_get_host_id(chg);
+	if (rc < 0)
+		goto out;
+	if (rc || chg->otg_en || extcon_get_state(chg->extcon, EXTCON_USB_HOST)) {
+		rc = -EBUSY;
+		goto out;
+	}
+	rc = smblib_read(chg, CMD_OTG_REG, &cmd);
+	if (rc < 0)
+		goto out;
+	rc = smblib_read(chg, OTG_STATUS_REG, &status);
+	if (rc < 0)
+		goto out;
+	if ((cmd & OTG_EN_BIT) || (status & (OTG_STATE_MASK | BOOST_SOFTSTART_DONE_BIT))) {
+		rc = -EBUSY;
+		goto out;
+	}
+	chg->vooc_sink = true;
 out:
-	vote(chg->awake_votable, OTG_DELAY_VOTER, false, 0);
+	mutex_unlock(&chg->otg_oc_lock);
+	return rc;
 }
 
+static void smblib_uusb_otg_work(struct work_struct *work)
+{
+	struct smb_charger *chg = container_of(work, struct smb_charger,
+					      uusb_otg_work.work);
+	int host, rc;
+
+	mutex_lock(&chg->otg_oc_lock);
+	host = chg->vooc_sink ? 0 : smblib_get_host_id(chg);
+	rc = host < 0 ? host : extcon_set_state(chg->extcon, EXTCON_USB_HOST, host);
+	mutex_unlock(&chg->otg_oc_lock);
+
+	if (rc < 0)
+		dev_err(chg->dev, "Couldn't update USB ID: %d\n", rc);
+	else
+		extcon_sync(chg->extcon, EXTCON_USB_HOST);
+	power_supply_changed(chg->usb_psy);
+	vote(chg->awake_votable, OTG_DELAY_VOTER, false, 0);
+}
 
 static void smblib_hvdcp_detect_work(struct work_struct *work)
 {
@@ -5128,7 +4848,6 @@ unlock:
 	mutex_unlock(&chg->lock);
 }
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/25, sjc Add for charging */
 static int oppo_chg_get_fv_monitor(struct oppo_chg_chip *chip)
 {
@@ -5170,7 +4889,7 @@ static int oppo_chg_get_fv_monitor(struct oppo_chg_chip *chip)
 #ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
 	if (oppo_short_c_batt_is_prohibit_chg(chip) && default_fv > chip->limits.short_c_bat_vfloat_mv)
 		default_fv = chip->limits.short_c_bat_vfloat_mv;
-#endif	
+#endif
 	return default_fv;
 }
 
@@ -5211,7 +4930,7 @@ static int oppo_chg_get_vbatt_full_vol_sw(struct oppo_chg_chip *chip)
 #ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
 	if (oppo_short_c_batt_is_prohibit_chg(chip) && default_fv > chip->limits.short_c_bat_vfloat_sw_limit)
 		default_fv = chip->limits.short_c_bat_vfloat_sw_limit;
-#endif	
+#endif
 	return default_fv;
 }
 
@@ -5236,7 +4955,7 @@ static void oppo_chg_monitor_work(struct work_struct *work)
 #ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
 	if (oppo_short_c_batt_is_disable_rechg(chip))
 		return;
-#endif	
+#endif
 	if (oppo_vooc_get_fastchg_started() == true || chip->charger_volt < 4400)
 		goto rerun_work;
 	if (chip->tbatt_status == BATTERY_STATUS__COLD_TEMP)
@@ -5295,7 +5014,6 @@ rerun_work:
 	usb_online_status = false;
 	schedule_delayed_work(&chg->chg_monitor_work, OPPO_CHG_MONITOR_INTERVAL);
 }
-#endif /* VENDOR_EDIT */
 
 
 static int smblib_create_votables(struct smb_charger *chg)
@@ -5449,25 +5167,29 @@ static int smblib_create_votables(struct smb_charger *chg)
 
 static void smblib_destroy_votables(struct smb_charger *chg)
 {
-	if (chg->dc_suspend_votable)
+	if (!IS_ERR_OR_NULL(chg->usb_irq_enable_votable))
+		destroy_votable(chg->usb_irq_enable_votable);
+	if (!IS_ERR_OR_NULL(chg->hvdcp_enable_votable))
+		destroy_votable(chg->hvdcp_enable_votable);
+	if (!IS_ERR_OR_NULL(chg->hvdcp_disable_votable_indirect))
+		destroy_votable(chg->hvdcp_disable_votable_indirect);
+	if (!IS_ERR_OR_NULL(chg->dc_suspend_votable))
 		destroy_votable(chg->dc_suspend_votable);
-	if (chg->usb_icl_votable)
-		destroy_votable(chg->usb_icl_votable);
-	if (chg->dc_icl_votable)
+	if (!IS_ERR_OR_NULL(chg->dc_icl_votable))
 		destroy_votable(chg->dc_icl_votable);
-	if (chg->pd_disallowed_votable_indirect)
+	if (!IS_ERR_OR_NULL(chg->pd_disallowed_votable_indirect))
 		destroy_votable(chg->pd_disallowed_votable_indirect);
-	if (chg->pd_allowed_votable)
+	if (!IS_ERR_OR_NULL(chg->pd_allowed_votable))
 		destroy_votable(chg->pd_allowed_votable);
-	if (chg->awake_votable)
+	if (!IS_ERR_OR_NULL(chg->awake_votable))
 		destroy_votable(chg->awake_votable);
-	if (chg->chg_disable_votable)
+	if (!IS_ERR_OR_NULL(chg->chg_disable_votable))
 		destroy_votable(chg->chg_disable_votable);
-	if (chg->apsd_disable_votable)
+	if (!IS_ERR_OR_NULL(chg->apsd_disable_votable))
 		destroy_votable(chg->apsd_disable_votable);
-	if (chg->hvdcp_hw_inov_dis_votable)
+	if (!IS_ERR_OR_NULL(chg->hvdcp_hw_inov_dis_votable))
 		destroy_votable(chg->hvdcp_hw_inov_dis_votable);
-	if (chg->typec_irq_disable_votable)
+	if (!IS_ERR_OR_NULL(chg->typec_irq_disable_votable))
 		destroy_votable(chg->typec_irq_disable_votable);
 }
 
@@ -5485,7 +5207,7 @@ static void smblib_iio_deinit(struct smb_charger *chg)
 		iio_channel_release(chg->iio.batt_i_chan);
 }
 
-int smblib_init(struct smb_charger *chg)
+static int smblib_init(struct smb_charger *chg)
 {
 	int rc = 0;
 
@@ -5501,10 +5223,8 @@ int smblib_init(struct smb_charger *chg)
 	INIT_WORK(&chg->vconn_oc_work, smblib_vconn_oc_work);
 	INIT_DELAYED_WORK(&chg->otg_ss_done_work, smblib_otg_ss_done_work);
 	INIT_DELAYED_WORK(&chg->icl_change_work, smblib_icl_change_work);
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/25, sjc Add for charging */
 	INIT_DELAYED_WORK(&chg->chg_monitor_work, oppo_chg_monitor_work);
-#endif
 	INIT_DELAYED_WORK(&chg->pl_enable_work, smblib_pl_enable_work);
 	INIT_WORK(&chg->legacy_detection_work, smblib_legacy_detection_work);
 	INIT_DELAYED_WORK(&chg->uusb_otg_work, smblib_uusb_otg_work);
@@ -5514,34 +5234,19 @@ int smblib_init(struct smb_charger *chg)
 
 	switch (chg->mode) {
 	case PARALLEL_MASTER:
-		rc = qcom_batt_init();
-		if (rc < 0) {
-			smblib_err(chg, "Couldn't init qcom_batt_init rc=%d\n",
-				rc);
+		rc = qcom_batt_init(&chg->chg_param);
+		if (rc < 0)
 			return rc;
-		}
-
-		rc = qcom_step_chg_init(chg->step_chg_enabled,
-						chg->sw_jeita_enabled);
-		if (rc < 0) {
-			smblib_err(chg, "Couldn't init qcom_step_chg_init rc=%d\n",
-				rc);
-			return rc;
-		}
-
+		rc = qcom_step_chg_init(chg->dev, chg->step_chg_enabled,
+					chg->sw_jeita_enabled, true);
+		if (rc < 0)
+			goto deinit_batt;
 		rc = smblib_create_votables(chg);
-		if (rc < 0) {
-			smblib_err(chg, "Couldn't create votables rc=%d\n",
-				rc);
-			return rc;
-		}
-
+		if (rc < 0)
+			goto destroy_votables;
 		rc = smblib_register_notifier(chg);
-		if (rc < 0) {
-			smblib_err(chg,
-				"Couldn't register notifier rc=%d\n", rc);
-			return rc;
-		}
+		if (rc < 0)
+			goto destroy_votables;
 
 		chg->bms_psy = power_supply_get_by_name("bms");
 		chg->pl.psy = power_supply_get_by_name("parallel");
@@ -5554,12 +5259,21 @@ int smblib_init(struct smb_charger *chg)
 	}
 
 	return rc;
+
+destroy_votables:
+	qcom_step_chg_deinit();
+deinit_batt:
+	qcom_batt_deinit();
+	smblib_destroy_votables(chg);
+	return rc;
 }
 
-int smblib_deinit(struct smb_charger *chg)
+static int smblib_deinit(struct smb_charger *chg)
 {
 	switch (chg->mode) {
 	case PARALLEL_MASTER:
+		power_supply_unreg_notifier(&chg->nb);
+		cancel_delayed_work_sync(&chg->chg_monitor_work);
 		cancel_work_sync(&chg->bms_update_work);
 		cancel_work_sync(&chg->rdstd_cc2_detach_work);
 		cancel_delayed_work_sync(&chg->hvdcp_detect_work);
@@ -5572,10 +5286,9 @@ int smblib_deinit(struct smb_charger *chg)
 		cancel_work_sync(&chg->legacy_detection_work);
 		cancel_delayed_work_sync(&chg->uusb_otg_work);
 		cancel_delayed_work_sync(&chg->bb_removal_work);
-		power_supply_unreg_notifier(&chg->nb);
-		smblib_destroy_votables(chg);
 		qcom_step_chg_deinit();
 		qcom_batt_deinit();
+		smblib_destroy_votables(chg);
 		break;
 	case PARALLEL_SLAVE:
 		break;
@@ -5593,12 +5306,7 @@ static int __weak_chg_icl_ua = 500000;
 module_param_named(
 	weak_chg_icl_ua, __weak_chg_icl_ua, int, S_IRUSR | S_IWUSR);
 
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/05/27, sjc Modify for OTG current limit (V3.1)  */
-#define MICRO_1P5A	1500000
-#else
 #define MICRO_1P5A	1000000
-#endif
 #define MICRO_P1A		100000
 #define OTG_DEFAULT_DEGLITCH_TIME_MS	50
 #define MIN_WD_BARK_TIME		16
@@ -5719,117 +5427,72 @@ static int smb2_parse_dt(struct smb2 *chip)
 						"qcom,auto-recharge-soc");
 
 	chg->micro_usb_mode = of_property_read_bool(node, "qcom,micro-usb");
+	if (!chg->micro_usb_mode)
+		return -EINVAL;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/22, sjc Add for charging*/
-	if (g_oppo_chip) {
-		g_oppo_chip->normalchg_gpio.chargerid_switch_gpio = 
-				of_get_named_gpio(node, "qcom,chargerid_switch-gpio", 0);
-		if (g_oppo_chip->normalchg_gpio.chargerid_switch_gpio <= 0) {
-			chg_err("Couldn't read chargerid_switch-gpio rc = %d, chargerid_switch_gpio:%d\n", 
-					rc, g_oppo_chip->normalchg_gpio.chargerid_switch_gpio);
-		} else {
-			if (gpio_is_valid(g_oppo_chip->normalchg_gpio.chargerid_switch_gpio)) {
-				rc = gpio_request(g_oppo_chip->normalchg_gpio.chargerid_switch_gpio, "charging-switch1-gpio");
-				if (rc) {
-					chg_err("unable to request chargerid_switch_gpio:%d\n", g_oppo_chip->normalchg_gpio.chargerid_switch_gpio);
-				} else {
-					smbchg_chargerid_switch_gpio_init(g_oppo_chip);
-				}
-			}
-			chg_err("chargerid_switch_gpio:%d\n", g_oppo_chip->normalchg_gpio.chargerid_switch_gpio);
-		}
-	}
-#endif /*VENDOR_EDIT*/
+	g_oppo_chip->normalchg_gpio.chargerid_switch_gpio =
+		of_get_named_gpio(node, "qcom,chargerid_switch-gpio", 0);
+	if (g_oppo_chip->normalchg_gpio.chargerid_switch_gpio < 0)
+		return g_oppo_chip->normalchg_gpio.chargerid_switch_gpio;
+	rc = devm_gpio_request(chg->dev,
+			       g_oppo_chip->normalchg_gpio.chargerid_switch_gpio,
+			       "chargerid-switch");
+	if (rc)
+		return rc;
+	rc = smbchg_chargerid_switch_gpio_init(g_oppo_chip);
+	if (rc)
+		return rc;
 
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/05/12, sjc Add for BOB noise*/
-	if (!chg->pm660l_bob_reg && of_get_property(node, "pm660l_bob-supply", NULL)) {
+	if (of_find_property(node, "pm660l_bob-supply", NULL)) {
 		chg->pm660l_bob_reg = devm_regulator_get(chg->dev, "pm660l_bob");
-		if (IS_ERR(chg->pm660l_bob_reg)) {
-			chg_err("Couldn't get pm660l_bob regulator rc=%ld\n", PTR_ERR(chg->pm660l_bob_reg));
-			chg->pm660l_bob_reg = NULL;
-		}
+		if (IS_ERR(chg->pm660l_bob_reg))
+			return PTR_ERR(chg->pm660l_bob_reg);
 	}
-#endif /*VENDOR_EDIT*/
 
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/07/31, sjc Add for using gpio as OTG ID*/
-	if (g_oppo_chip) {
-		g_oppo_chip->normalchg_gpio.usbid_gpio =
-				of_get_named_gpio(node, "qcom,usbid-gpio", 0);
-		if (g_oppo_chip->normalchg_gpio.usbid_gpio <= 0) {
-			chg_err("Couldn't read qcom,usbid-gpio rc=%d, qcom,usbid-gpio:%d\n",
-					rc, g_oppo_chip->normalchg_gpio.usbid_gpio);
-		} else {
-			if (oppo_usbid_check_is_gpio(g_oppo_chip) == true) {
-				rc = gpio_request(g_oppo_chip->normalchg_gpio.usbid_gpio, "usbid-gpio");
-				if (rc) {
-					chg_err("unable to request usbid-gpio:%d\n",
-							g_oppo_chip->normalchg_gpio.usbid_gpio);
-				} else {
-					oppo_usbid_gpio_init(g_oppo_chip);
-					oppo_usbid_irq_init(g_oppo_chip);
-				}
-			}
-			chg_err("usbid-gpio:%d\n", g_oppo_chip->normalchg_gpio.usbid_gpio);
-		}
+	g_oppo_chip->normalchg_gpio.usbid_gpio =
+		of_get_named_gpio(node, "qcom,usbid-gpio", 0);
+	if (g_oppo_chip->normalchg_gpio.usbid_gpio == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (oppo_usbid_check_is_gpio(g_oppo_chip)) {
+		rc = devm_gpio_request(chg->dev, g_oppo_chip->normalchg_gpio.usbid_gpio,
+				       "usb-id");
+		if (rc)
+			return rc;
+		rc = oppo_usbid_gpio_init(g_oppo_chip);
+		if (rc)
+			return rc;
 	}
-#endif /*VENDOR_EDIT*/
 
-#ifdef VENDOR_EDIT//Fanhong.Kong@PSW.BSP.CHG,add 2017/12/02 for shipmode  stm6620
-    if (g_oppo_chip) {
-		g_oppo_chip->normalchg_gpio.ship_gpio = 
-				of_get_named_gpio(node, "qcom,ship-gpio", 0);
-			if (g_oppo_chip->normalchg_gpio.ship_gpio <= 0) {
-				chg_err("Couldn't read qcom,ship-gpio rc = %d, qcom,ship-gpio:%d\n", 
-						rc, g_oppo_chip->normalchg_gpio.ship_gpio);
-			} else {
-				if(oppo_ship_check_is_gpio(g_oppo_chip) == true) {
-					chg_debug("This project use gpio for ship mode\n");
-					rc = gpio_request(g_oppo_chip->normalchg_gpio.ship_gpio, "ship-gpio");
-					if(rc){
-						chg_err("unable to request ship-gpio:%d\n", 
-							g_oppo_chip->normalchg_gpio.ship_gpio);
-					} else {
-						oppo_ship_gpio_init(g_oppo_chip);
-					}
-				}
-				chg_err("ship-gpio:%d\n", g_oppo_chip->normalchg_gpio.ship_gpio);
-			}
+	g_oppo_chip->normalchg_gpio.ship_gpio =
+		of_get_named_gpio(node, "qcom,ship-gpio", 0);
+	if (g_oppo_chip->normalchg_gpio.ship_gpio == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (oppo_ship_check_is_gpio(g_oppo_chip)) {
+		rc = devm_gpio_request(chg->dev, g_oppo_chip->normalchg_gpio.ship_gpio,
+				       "ship-mode");
+		if (rc)
+			return rc;
+		rc = oppo_ship_gpio_init(g_oppo_chip);
+		if (rc)
+			return rc;
 	}
-	
-	if (g_oppo_chip) {
-		g_oppo_chip->normalchg_gpio.shortc_gpio = 
-				of_get_named_gpio(node, "qcom,shortc-gpio", 0);
-			if (g_oppo_chip->normalchg_gpio.shortc_gpio <= 0) {
-				chg_err("Couldn't read qcom,shortc-gpio rc = %d, qcom,shortc-gpio:%d\n", 
-						rc, g_oppo_chip->normalchg_gpio.shortc_gpio);
-			} else {
-				if(oppo_shortc_check_is_gpio(g_oppo_chip) == true) {
-					chg_debug("This project use gpio for shortc hw check\n");
-					rc = gpio_request(g_oppo_chip->normalchg_gpio.shortc_gpio, "shortc-gpio");
-					if(rc){
-						chg_err("unable to request shortc-gpio:%d\n", 
-							g_oppo_chip->normalchg_gpio.shortc_gpio);
-					} else {
-						oppo_shortc_gpio_init(g_oppo_chip);
-					}
-				} else {
-					chg_err("chip->normalchg_gpio.shortc_gpio is not valid or get_PCB_Version() < V0.3:%d\n", 
-							get_PCB_Version());
-				}
-				chg_err("shortc-gpio:%d\n", g_oppo_chip->normalchg_gpio.shortc_gpio);
-			}
-	}
-#endif /* VENDOR_EDIT */
 
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/04/28, sjc Modify for charging */
-	chg->dcp_icl_ua = chip->dt.usb_icl_ua;
-#else
+	g_oppo_chip->normalchg_gpio.shortc_gpio =
+		of_get_named_gpio(node, "qcom,shortc-gpio", 0);
+	if (g_oppo_chip->normalchg_gpio.shortc_gpio == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (oppo_shortc_check_is_gpio(g_oppo_chip)) {
+		rc = devm_gpio_request(chg->dev, g_oppo_chip->normalchg_gpio.shortc_gpio,
+				       "battery-short");
+		if (rc)
+			return rc;
+		rc = oppo_shortc_gpio_init(g_oppo_chip);
+		if (rc)
+			return rc;
+	}
+
 	chg->dcp_icl_ua = -EINVAL;
-#endif
 
 	chg->suspend_input_on_debug_batt = of_property_read_bool(node,
 					"qcom,suspend-input-on-debug-batt");
@@ -5857,17 +5520,13 @@ static enum power_supply_property smb2_usb_props[] = {
 	POWER_SUPPLY_PROP_TYPEC_MODE,
 	POWER_SUPPLY_PROP_TYPEC_POWER_ROLE,
 	POWER_SUPPLY_PROP_TYPEC_CC_ORIENTATION,
+	POWER_SUPPLY_PROP_CONNECTOR_TYPE,
 	POWER_SUPPLY_PROP_PD_ALLOWED,
 	POWER_SUPPLY_PROP_PD_ACTIVE,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_NOW,
 	POWER_SUPPLY_PROP_BOOST_CURRENT,
 	POWER_SUPPLY_PROP_PE_START,
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/02/18, sjc Add for OTG sw */
-	POWER_SUPPLY_PROP_OTG_SWITCH,
-	POWER_SUPPLY_PROP_OTG_ONLINE,
-#endif
 	POWER_SUPPLY_PROP_CTM_CURRENT_MAX,
 	POWER_SUPPLY_PROP_HW_CURRENT_MAX,
 	POWER_SUPPLY_PROP_REAL_TYPE,
@@ -5877,28 +5536,8 @@ static enum power_supply_property smb2_usb_props[] = {
 	POWER_SUPPLY_PROP_SDP_CURRENT_MAX,
 };
 
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/02/18, sjc Add for OTG sw */
-bool __attribute__((weak)) oppo_get_otg_switch_status(void)
-{
-	return false;
-}
-
-bool __attribute__((weak)) oppo_get_otg_online_status(void)
-{
-	return false;
-}
-
-void __attribute__((weak)) oppo_set_otg_switch_status(bool value)
-{
-	printk(KERN_ERR "USE weak oppo_set_otg_switch_status\n");
-}
-#endif /* VENDOR_EDIT */
-
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/04/26, sjc Add for charging */
 static bool use_present_status = false;
-#endif
 
 static int smb2_usb_get_prop(struct power_supply *psy,
 		enum power_supply_property psp,
@@ -5910,32 +5549,14 @@ static int smb2_usb_get_prop(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_PRESENT:
-		if (chip->bad_part)
-			val->intval = 1;
-		else
-			rc = smblib_get_prop_usb_present(chg, val);
+		rc = smblib_get_prop_usb_present(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/04/26, sjc Modify for charging */
 		if (use_present_status)
 			rc = smblib_get_prop_usb_present(chg, val);
 		else
 			rc = smblib_get_prop_usb_online(chg, val);
-#else
-		rc = smblib_get_prop_usb_online(chg, val);
-		if (!val->intval)
-			break;
-
-		if ((chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_DEFAULT ||
-			chg->micro_usb_mode) &&
-			chg->real_charger_type == POWER_SUPPLY_TYPE_USB)
-			val->intval = 0;
-		else
-			val->intval = 1;
-		if (chg->real_charger_type == POWER_SUPPLY_TYPE_UNKNOWN)
-			val->intval = 0;
-#endif		
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
 		rc = smblib_get_prop_usb_voltage_max(chg, val);
@@ -5950,19 +5571,12 @@ static int smb2_usb_get_prop(struct power_supply *psy,
 		rc = smblib_get_prop_input_current_settled(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_TYPE:
-		val->intval = POWER_SUPPLY_TYPE_USB_PD;
-		break;
 	case POWER_SUPPLY_PROP_REAL_TYPE:
-		if (chip->bad_part)
-			val->intval = POWER_SUPPLY_TYPE_USB_PD;
-		else
-			val->intval = chg->real_charger_type;
+		val->intval = chg->real_charger_type;
 		break;
 	case POWER_SUPPLY_PROP_TYPEC_MODE:
 		if (chg->micro_usb_mode)
 			val->intval = POWER_SUPPLY_TYPEC_NONE;
-		else if (chip->bad_part)
-			val->intval = POWER_SUPPLY_TYPEC_SOURCE_DEFAULT;
 		else
 			val->intval = chg->typec_mode;
 		break;
@@ -5971,6 +5585,10 @@ static int smb2_usb_get_prop(struct power_supply *psy,
 			val->intval = POWER_SUPPLY_TYPEC_PR_NONE;
 		else
 			rc = smblib_get_prop_typec_power_role(chg, val);
+		break;
+	case POWER_SUPPLY_PROP_CONNECTOR_TYPE:
+		val->intval = chg->micro_usb_mode ? POWER_SUPPLY_CONNECTOR_MICRO_USB :
+						    POWER_SUPPLY_CONNECTOR_TYPEC;
 		break;
 	case POWER_SUPPLY_PROP_TYPEC_CC_ORIENTATION:
 		if (chg->micro_usb_mode)
@@ -6002,15 +5620,6 @@ static int smb2_usb_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_PE_START:
 		rc = smblib_get_pe_start(chg, val);
 		break;
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/02/18, sjc Add for OTG sw */
-	case POWER_SUPPLY_PROP_OTG_SWITCH:
-		val->intval = oppo_get_otg_switch_status();
-		break;
-	case POWER_SUPPLY_PROP_OTG_ONLINE:
-		val->intval = oppo_get_otg_online_status();
-		break;
-#endif /*VENDOR_EDIT*/
 	case POWER_SUPPLY_PROP_CTM_CURRENT_MAX:
 		val->intval = get_client_vote(chg->usb_icl_votable, CTM_VOTER);
 		break;
@@ -6052,19 +5661,16 @@ static int smb2_usb_set_prop(struct power_supply *psy,
 
 	mutex_lock(&chg->lock);
 
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/11/02
-// Add for enable otg_switch all the time
+	/* Only a Micro-USB SDP current limit is supplied by DWC3. */
+	if (chg->micro_usb_mode && psp != POWER_SUPPLY_PROP_SDP_CURRENT_MAX &&
+	    psp != POWER_SUPPLY_PROP_CTM_CURRENT_MAX) {
+		rc = -EOPNOTSUPP;
+		goto unlock;
+	}
 	if (!chg->typec_present) {
 		rc = -EINVAL;
 		goto unlock;
 	}
-#else
-	if (!chg->typec_present && (POWER_SUPPLY_PROP_OTG_SWITCH != psp)) {
-		rc = -EINVAL;
-		goto unlock;
-	}
-#endif /*VENDOR_EDIT*/
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_PD_CURRENT_MAX:
@@ -6085,12 +5691,6 @@ static int smb2_usb_set_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_BOOST_CURRENT:
 		rc = smblib_set_prop_boost_current(chg, val);
 		break;
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/02/18, sjc Add for OTG sw */
-	case POWER_SUPPLY_PROP_OTG_SWITCH:
-		oppo_set_otg_switch_status(!!val->intval);
-		break;
-#endif
 	case POWER_SUPPLY_PROP_CTM_CURRENT_MAX:
 		rc = vote(chg->usb_icl_votable, CTM_VOTER,
 						val->intval >= 0, val->intval);
@@ -6122,10 +5722,6 @@ static int smb2_usb_prop_is_writeable(struct power_supply *psy,
 		enum power_supply_property psp)
 {
 	switch (psp) {
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/02/18, sjc Add for OTG sw */
-	case POWER_SUPPLY_PROP_OTG_SWITCH:
-#endif
 	case POWER_SUPPLY_PROP_CTM_CURRENT_MAX:
 		return 1;
 	default:
@@ -6141,13 +5737,7 @@ static int smb2_init_usb_psy(struct smb2 *chip)
 	struct smb_charger *chg = &chip->chg;
 
 	chg->usb_psy_desc.name			= "usb";
-#ifndef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/09/22 
-// Delete for usb init unknow 
-	chg->usb_psy_desc.type			= POWER_SUPPLY_TYPE_USB_PD;
-#else
 	chg->usb_psy_desc.type			= POWER_SUPPLY_TYPE_UNKNOWN;
-#endif /*VENDOR_EDIT*/
 	chg->usb_psy_desc.properties		= smb2_usb_props;
 	chg->usb_psy_desc.num_properties	= ARRAY_SIZE(smb2_usb_props);
 	chg->usb_psy_desc.get_property		= smb2_usb_get_prop;
@@ -6156,7 +5746,7 @@ static int smb2_init_usb_psy(struct smb2 *chip)
 
 	usb_cfg.drv_data = chip;
 	usb_cfg.of_node = chg->dev->of_node;
-	chg->usb_psy = power_supply_register(chg->dev,
+	chg->usb_psy = devm_power_supply_register(chg->dev,
 						  &chg->usb_psy_desc,
 						  &usb_cfg);
 	if (IS_ERR(chg->usb_psy)) {
@@ -6254,7 +5844,7 @@ static int smb2_init_usb_port_psy(struct smb2 *chip)
 
 	usb_port_cfg.drv_data = chip;
 	usb_port_cfg.of_node = chg->dev->of_node;
-	chg->usb_port_psy = power_supply_register(chg->dev,
+	chg->usb_port_psy = devm_power_supply_register(chg->dev,
 						  &usb_port_psy_desc,
 						  &usb_port_cfg);
 	if (IS_ERR(chg->usb_port_psy)) {
@@ -6369,7 +5959,7 @@ static int smb2_init_usb_main_psy(struct smb2 *chip)
 
 	usb_main_cfg.drv_data = chip;
 	usb_main_cfg.of_node = chg->dev->of_node;
-	chg->usb_main_psy = power_supply_register(chg->dev,
+	chg->usb_main_psy = devm_power_supply_register(chg->dev,
 						  &usb_main_psy_desc,
 						  &usb_main_cfg);
 	if (IS_ERR(chg->usb_main_psy)) {
@@ -6384,112 +5974,7 @@ static int smb2_init_usb_main_psy(struct smb2 *chip)
  * DC PSY REGISTRATION   *
  *************************/
 
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Delete for charging*/
-static enum power_supply_property smb2_dc_props[] = {
-	POWER_SUPPLY_PROP_PRESENT,
-	POWER_SUPPLY_PROP_ONLINE,
-	POWER_SUPPLY_PROP_CURRENT_MAX,
-	POWER_SUPPLY_PROP_REAL_TYPE,
-};
 
-static int smb2_dc_get_prop(struct power_supply *psy,
-		enum power_supply_property psp,
-		union power_supply_propval *val)
-{
-	struct smb2 *chip = power_supply_get_drvdata(psy);
-	struct smb_charger *chg = &chip->chg;
-	int rc = 0;
-
-	switch (psp) {
-	case POWER_SUPPLY_PROP_PRESENT:
-		rc = smblib_get_prop_dc_present(chg, val);
-		break;
-	case POWER_SUPPLY_PROP_ONLINE:
-		rc = smblib_get_prop_dc_online(chg, val);
-		break;
-	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		rc = smblib_get_prop_dc_current_max(chg, val);
-		break;
-	case POWER_SUPPLY_PROP_REAL_TYPE:
-		val->intval = POWER_SUPPLY_TYPE_WIPOWER;
-		break;
-	default:
-		return -EINVAL;
-	}
-	if (rc < 0) {
-		pr_debug("Couldn't get prop %d rc = %d\n", psp, rc);
-		return -ENODATA;
-	}
-	return 0;
-}
-
-static int smb2_dc_set_prop(struct power_supply *psy,
-		enum power_supply_property psp,
-		const union power_supply_propval *val)
-{
-	struct smb2 *chip = power_supply_get_drvdata(psy);
-	struct smb_charger *chg = &chip->chg;
-	int rc = 0;
-
-	switch (psp) {
-	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		rc = smblib_set_prop_dc_current_max(chg, val);
-		break;
-	default:
-		return -EINVAL;
-	}
-
-	return rc;
-}
-
-static int smb2_dc_prop_is_writeable(struct power_supply *psy,
-		enum power_supply_property psp)
-{
-	int rc;
-
-	switch (psp) {
-	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		rc = 1;
-		break;
-	default:
-		rc = 0;
-		break;
-	}
-
-	return rc;
-}
-
-static const struct power_supply_desc dc_psy_desc = {
-	.name = "dc",
-	.type = POWER_SUPPLY_TYPE_WIRELESS,
-	.properties = smb2_dc_props,
-	.num_properties = ARRAY_SIZE(smb2_dc_props),
-	.get_property = smb2_dc_get_prop,
-	.set_property = smb2_dc_set_prop,
-	.property_is_writeable = smb2_dc_prop_is_writeable,
-};
-
-static int smb2_init_dc_psy(struct smb2 *chip)
-{
-	struct power_supply_config dc_cfg = {};
-	struct smb_charger *chg = &chip->chg;
-
-	dc_cfg.drv_data = chip;
-	dc_cfg.of_node = chg->dev->of_node;
-	chg->dc_psy = power_supply_register(chg->dev,
-						  &dc_psy_desc,
-						  &dc_cfg);
-	if (IS_ERR(chg->dc_psy)) {
-		pr_err("Couldn't register USB power supply\n");
-		return PTR_ERR(chg->dc_psy);
-	}
-
-	return 0;
-}
-#endif /* VENDOR_EDIT */
-
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/07, sjc Add for charging*/
 /*************************
  * AC PSY REGISTRATION *
@@ -6524,10 +6009,6 @@ static int ac_get_property(struct power_supply *psy,
 			g_oppo_chip->ac_online = false;
 		}
 	}
-#ifdef CONFIG_OPPO_CHARGER_MTK
-	if (g_oppo_chip->ac_online)
-		chg_err("chg_exist:%d, ac_online:%d\n",g_oppo_chip->charger_exist,g_oppo_chip->ac_online);
-#endif
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
 		val->intval = g_oppo_chip->ac_online;
@@ -6564,13 +6045,13 @@ static int smb2_init_ac_psy(struct smb2 *chip)
 
 	return 0;
 }
-#endif /* VENDOR_EDIT */
 
 /*************************
  * BATT PSY REGISTRATION *
  *************************/
 
 static enum power_supply_property smb2_batt_props[] = {
+	POWER_SUPPLY_PROP_FCC_STEPPER_ENABLE,
 	POWER_SUPPLY_PROP_INPUT_SUSPEND,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_HEALTH,
@@ -6588,12 +6069,10 @@ static enum power_supply_property smb2_batt_props[] = {
 	POWER_SUPPLY_PROP_CURRENT_QNOVO,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
 	POWER_SUPPLY_PROP_TEMP,
-#ifdef VENDOR_EDIT
 	/* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
 	POWER_SUPPLY_PROP_FG_SOC,
 	POWER_SUPPLY_PROP_SMOOTH_SOC,
 	POWER_SUPPLY_PROP_SMOOTH_SWITCH,
-#endif
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_STEP_CHARGING_ENABLED,
 	POWER_SUPPLY_PROP_SW_JEITA_ENABLED,
@@ -6603,14 +6082,12 @@ static enum power_supply_property smb2_batt_props[] = {
 	POWER_SUPPLY_PROP_DIE_HEALTH,
 	POWER_SUPPLY_PROP_RERUN_AICL,
 	POWER_SUPPLY_PROP_DP_DM,
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2018/12/5, xj Add charge_full node for CTS test*/
 	POWER_SUPPLY_PROP_CHARGE_FULL,
-#endif
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	/*add current for cts test by wenbin.liu*/
 	POWER_SUPPLY_PROP_CURRENT_MAX,
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
 	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_AUTHENTICATE,
@@ -6625,76 +6102,57 @@ static enum power_supply_property smb2_batt_props[] = {
 	POWER_SUPPLY_PROP_BATTERY_NOTIFY_CODE,
 	POWER_SUPPLY_PROP_ADAPTER_FW_UPDATE,
 	POWER_SUPPLY_PROP_VOOCCHG_ING,
-#ifdef VENDOR_EDIT
 /* Ji.Xu@SW.BSP.CHG, 2018-9-3 add chg current at calling */
 	POWER_SUPPLY_PROP_CALL_MODE,
-#endif /*VENDOR_EDIT*/
 #ifdef CONFIG_OPPO_CHECK_CHARGERID_VOLT
 	POWER_SUPPLY_PROP_CHARGERID_VOLT,
 #endif
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-	POWER_SUPPLY_PROP_SHIP_MODE,
-#endif
 #ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-	POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE,
 	POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE,
 	POWER_SUPPLY_PROP_SHORT_C_BATT_CV_STATUS,
 #endif
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK
-        POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE,
-        POWER_SUPPLY_PROP_SHORT_C_HW_STATUS,
-#endif
-#endif /* VENDOR_EDIT */
 };
 
 static int smb2_batt_get_prop(struct power_supply *psy,
 		enum power_supply_property psp,
 		union power_supply_propval *val)
 {
-	struct smb_charger *chg = power_supply_get_drvdata(psy);
+	struct oppo_chg_chip *oppo = power_supply_get_drvdata(psy);
+	struct smb_charger *chg = &oppo->pmic_spmi.smb2_chip->chg;
 	int rc = 0;
 //	union power_supply_propval pval = {0, };
 
 	switch (psp) {
+	case POWER_SUPPLY_PROP_FCC_STEPPER_ENABLE:
+		val->intval = 0;
+		break;
 	case POWER_SUPPLY_PROP_STATUS:
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Modify for charging*/
-		if (g_oppo_chip) {
+		if (oppo) {
 			if (oppo_chg_show_vooc_logo_ornot() == 1)
 				val->intval = POWER_SUPPLY_STATUS_CHARGING;
-			else if (!g_oppo_chip->authenticate)
+			else if (!oppo->authenticate)
 				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 			else
-				val->intval = g_oppo_chip->prop_status;
+				val->intval = oppo->prop_status;
 		} else {
 			rc = smblib_get_prop_batt_status(chg, val);
 		}
-#else
-		rc = smblib_get_prop_batt_status(chg, val);
-#endif
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Modify for charging*/
-		if (g_oppo_chip)
-			val->intval = oppo_chg_get_prop_batt_health(g_oppo_chip);
+		if (oppo)
+			val->intval = oppo_chg_get_prop_batt_health(oppo);
 		else
 			rc = smblib_get_prop_batt_health(chg, val);
-#else
-		rc = smblib_get_prop_batt_health(chg, val);
-#endif
 		break;
 
 	case POWER_SUPPLY_PROP_PRESENT:
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Modify for charging*/
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->batt_exist;
+		if (oppo)
+			val->intval = oppo->batt_exist;
 		else
 			rc = smblib_get_prop_batt_present(chg, val);
-#else
-		rc = smblib_get_prop_batt_present(chg, val);
-#endif
 		break;
 
 	case POWER_SUPPLY_PROP_INPUT_SUSPEND:
@@ -6705,42 +6163,22 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_CAPACITY:
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Modify for charging*/
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->ui_soc;
+		if (oppo)
+			val->intval = oppo->ui_soc;
 		else
 			rc = smblib_get_prop_batt_capacity(chg, val);
-#else
-		rc = smblib_get_prop_batt_capacity(chg, val);
-#endif
 		break;
 
 	case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
 		rc = smblib_get_prop_system_temp_level(chg, val);
 		break;
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/03/07, sjc Modify for charging */
-/* CHARGER_TEMP and CHARGER_TEMP_MAX is dependent on FG and only for HVDCP */
 	case POWER_SUPPLY_PROP_CHARGER_TEMP:
-		/* do not query RRADC if charger is not present */
-		rc = smblib_get_prop_usb_present(chg, &pval);
-		if (rc < 0)
-			pr_err("Couldn't get usb present rc=%d\n", rc);
-
-		rc = -ENODATA;
-		if (pval.intval)
-			rc = smblib_get_prop_charger_temp(chg, val);
+		rc = smblib_get_prop_charger_temp(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_CHARGER_TEMP_MAX:
 		rc = smblib_get_prop_charger_temp_max(chg, val);
 		break;
-#else
-	case POWER_SUPPLY_PROP_CHARGER_TEMP:
-	case POWER_SUPPLY_PROP_CHARGER_TEMP_MAX:
-		val->intval = -1;
-		break;
-#endif
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMITED:
 		rc = smblib_get_prop_input_current_limited(chg, val);
 		break;
@@ -6751,35 +6189,29 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 		val->intval = chg->sw_jeita_enabled;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Modify for charging*/
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->batt_volt * 1000;
+		if (oppo)
+			val->intval = oppo->batt_volt * 1000;
 		else
 			rc = smblib_get_prop_batt_voltage_now(chg, val);
-#else
-		rc = smblib_get_prop_batt_voltage_now(chg, val);
-#endif
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
 		val->intval = get_client_vote(chg->fv_votable,
 				BATT_PROFILE_VOTER);
 		break;
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
         case POWER_SUPPLY_PROP_FG_SOC:
-				if (g_oppo_chip)
-					val->intval = g_oppo_chip->soc;
+				if (oppo)
+					val->intval = oppo->soc;
                 break;
         case POWER_SUPPLY_PROP_SMOOTH_SOC:
-				if (g_oppo_chip)
-					val->intval = g_oppo_chip->smooth_soc;
+				if (oppo)
+					val->intval = oppo->smooth_soc;
                 break;
         case POWER_SUPPLY_PROP_SMOOTH_SWITCH:
-				if (g_oppo_chip)
-					val->intval = g_oppo_chip->smooth_switch;
+				if (oppo)
+					val->intval = oppo->smooth_switch;
                 break;
-#endif
 	case POWER_SUPPLY_PROP_CHARGE_QNOVO_ENABLE:
 		rc = smblib_get_prop_charge_qnovo_enable(chg, val);
 		break;
@@ -6788,21 +6220,11 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 				QNOVO_VOTER);
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Modify for charging*/
-		if (g_oppo_chip) {
-			if (oppo_vooc_get_fastchg_started() == true) {
-				g_oppo_chip->icharging = oppo_gauge_get_prev_batt_current();
-			} else {
-				g_oppo_chip->icharging = oppo_gauge_get_batt_current();
-			}
-			val->intval = g_oppo_chip->icharging;
-		} else {
-			rc = smblib_get_prop_batt_current_now(chg, val);
-		}
-#else
-		rc = smblib_get_prop_batt_current_now(chg, val);
-#endif
+		/* OPPO policy uses negative mA for charging. Android expects positive uA. */
+		if (oppo_vooc_get_fastchg_started())
+			val->intval = oppo_gauge_get_prev_batt_current() * -1000;
+		else
+			val->intval = oppo_gauge_get_batt_current() * -1000;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_QNOVO:
 		val->intval = get_client_vote_locked(chg->fcc_votable,
@@ -6813,15 +6235,11 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 					      BATT_PROFILE_VOTER);
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Modify for charging*/
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->temperature;
+		if (oppo)
+			val->intval = oppo->temperature;
 		else
 			rc = smblib_get_prop_batt_temp(chg, val);
-#else
-		rc = smblib_get_prop_batt_temp(chg, val);
-#endif
 		break;
 
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
@@ -6839,89 +6257,82 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 		val->intval = 0;
 		break;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
-	case POWER_SUPPLY_PROP_CHARGE_NOW:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->charger_volt;
-		else
-			val->intval = 0;
-		break;
 
 	case POWER_SUPPLY_PROP_AUTHENTICATE:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->authenticate;
+		if (oppo)
+			val->intval = oppo->authenticate;
 		else
 			val->intval = true;
 		break;
 
 	case POWER_SUPPLY_PROP_CHARGE_TIMEOUT:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->chging_over_time;
+		if (oppo)
+			val->intval = oppo->chging_over_time;
 		else
 			val->intval = false;
 		break;
 
 	case POWER_SUPPLY_PROP_CHARGE_TECHNOLOGY:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->vooc_project;
+		if (oppo)
+			val->intval = oppo->vooc_project;
 		else
 			val->intval = true;
 		break;
 
 	case POWER_SUPPLY_PROP_FAST_CHARGE:
-		if (g_oppo_chip)
+		if (oppo)
 			val->intval = oppo_chg_show_vooc_logo_ornot();
 		else
 			val->intval = 0;
 		break;
 
 	case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:	//add for MMI_CHG TEST
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->mmi_chg;
+		if (oppo)
+			val->intval = oppo->mmi_chg;
 		else
 			val->intval = 1;
 		break;
 
 	case POWER_SUPPLY_PROP_BATTERY_FCC:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->batt_fcc;
+		if (oppo)
+			val->intval = oppo->batt_fcc;
 		else
 			val->intval = -1;
 		break;
 
 	case POWER_SUPPLY_PROP_BATTERY_SOH:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->batt_soh;
+		if (oppo)
+			val->intval = oppo->batt_soh;
 		else
 			val->intval = -1;
 		break;
 
 	case POWER_SUPPLY_PROP_BATTERY_CC:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->batt_cc;
+		if (oppo)
+			val->intval = oppo->batt_cc;
 		else
 			val->intval = -1;
 		break;
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2018/12/5, xj Add charge_full node for CTS test*/
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->batt_capacity_mah*1000;
-		else
-			val->intval = -1;
+		if (oppo->batt_fcc <= 0)
+			return -ENODATA;
+		val->intval = oppo->batt_fcc * 1000;
 		break;
-#endif
+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		val->intval = oppo->batt_capacity_mah * 1000;
+		break;
 	case POWER_SUPPLY_PROP_BATTERY_RM:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->batt_rm;
+		if (oppo)
+			val->intval = oppo->batt_rm;
 		else
 			val->intval = -1;
 		break;
 
 	case POWER_SUPPLY_PROP_BATTERY_NOTIFY_CODE:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->notify_code;
+		if (oppo)
+			val->intval = oppo->notify_code;
 		else
 			val->intval = 0;
 		break;
@@ -6933,62 +6344,35 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_VOOCCHG_ING:
 		val->intval = oppo_vooc_get_fastchg_ing();
 		break;
-#ifdef VENDOR_EDIT
 /* Ji.Xu@SW.BSP.CHG, 2018-9-3 add chg current at calling */
 	case POWER_SUPPLY_PROP_CALL_MODE:
-		val->intval = g_oppo_chip->calling_on;
+		val->intval = oppo->calling_on;
 		break;
-#endif /*VENDOR_EDIT*/
 
 #ifdef CONFIG_OPPO_CHECK_CHARGERID_VOLT
 	case POWER_SUPPLY_PROP_CHARGERID_VOLT:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->chargerid_volt;
+		if (oppo)
+			val->intval = oppo->chargerid_volt;
 		else
 			val->intval = 0;
 		break;
 #endif
 
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-	case POWER_SUPPLY_PROP_SHIP_MODE:
-		if (g_oppo_chip)
-			val->intval = g_oppo_chip->enable_shipmode;
-		break;
-#endif
 
 #ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-	case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
-		if (g_oppo_chip) {
-			val->intval = g_oppo_chip->short_c_batt.update_change;
-		}
-		break;
 
 	case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
-		if (g_oppo_chip) {
-			val->intval = (int)g_oppo_chip->short_c_batt.in_idle;
+		if (oppo) {
+			val->intval = (int)oppo->short_c_batt.in_idle;
 		}
 		break;
 
 	case POWER_SUPPLY_PROP_SHORT_C_BATT_CV_STATUS:
-		if (g_oppo_chip) {
-			val->intval = (int)oppo_short_c_batt_get_cv_status(g_oppo_chip);
+		if (oppo) {
+			val->intval = (int)oppo_short_c_batt_get_cv_status(oppo);
 		}
 		break;
 #endif /* CONFIG_OPPO_SHORT_C_BATT_CHECK */
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK
-		case POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE:
-			if (g_oppo_chip) {
-				val->intval = g_oppo_chip->short_c_batt.is_feature_hw_on;
-			}
-			break;	
-			
-		case POWER_SUPPLY_PROP_SHORT_C_HW_STATUS:
-			if (g_oppo_chip) {
-				val->intval = g_oppo_chip->short_c_batt.shortc_gpio_status;
-			}
-			break;
-#endif /* CONFIG_OPPO_SHORT_C_BATT_CHECK */
-#endif /* VENDOR_EDIT */
 
 	case POWER_SUPPLY_PROP_DIE_HEALTH:
 		rc = smblib_get_prop_die_health(chg, val);
@@ -6999,13 +6383,16 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_RERUN_AICL:
 		val->intval = 0;
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_NOW:
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		rc = smblib_get_prop_batt_charge_counter(chg, val);
+		if (oppo->batt_rm < 0)
+			return -ENODATA;
+		val->intval = oppo->batt_rm * 1000;
 		break;
-	/*wenbin.liu add for cts test*/	
+	/*wenbin.liu add for cts test*/
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		rc = smblib_get_prop_input_current_settled(chg, val);
-		break;		
+		break;
 	default:
 		pr_err("batt power supply prop %d not supported\n", psp);
 		return -EINVAL;
@@ -7024,7 +6411,8 @@ static int smb2_batt_set_prop(struct power_supply *psy,
 		const union power_supply_propval *val)
 {
 	int rc = 0;
-	struct smb_charger *chg = power_supply_get_drvdata(psy);
+	struct oppo_chg_chip *oppo = power_supply_get_drvdata(psy);
+	struct smb_charger *chg = &oppo->pmic_spmi.smb2_chip->chg;
 
 	switch (prop) {
 	case POWER_SUPPLY_PROP_INPUT_SUSPEND:
@@ -7092,79 +6480,49 @@ static int smb2_batt_set_prop(struct power_supply *psy,
 		rc = smblib_set_prop_ship_mode(chg, val);
 		break;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
 	case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:
-		if (g_oppo_chip) {
+		if (oppo) {
 			if (val->intval == 0) {
 				chg_err("mmi_chg: set 0\n");
-				g_oppo_chip->mmi_chg = 0;
-				oppo_chg_turn_off_charging(g_oppo_chip);
+				oppo->mmi_chg = 0;
+				oppo_chg_turn_off_charging(oppo);
 				if (oppo_vooc_get_fastchg_started() == true) {
 					oppo_chg_set_chargerid_switch_val(0);
 					oppo_vooc_switch_mode(NORMAL_CHARGER_MODE);
-					g_oppo_chip->mmi_fastchg = 0;
+					oppo->mmi_fastchg = 0;
 				}
 			} else {
 				chg_err("mmi_chg: set 1\n");
-				g_oppo_chip->mmi_chg = 1;
-				if (g_oppo_chip->mmi_fastchg == 0)
+				oppo->mmi_chg = 1;
+				if (oppo->mmi_fastchg == 0)
 					oppo_chg_clear_chargerid_info();
-				g_oppo_chip->mmi_fastchg = 1;
-				oppo_chg_turn_on_charging(g_oppo_chip);
+				oppo->mmi_fastchg = 1;
+				oppo_chg_turn_on_charging(oppo);
 			}
 		}
 		break;
-#ifdef VENDOR_EDIT
 /* Ji.Xu@SW.BSP.CHG, 2018-9-3 add chg current at calling */
 		case POWER_SUPPLY_PROP_CALL_MODE:
-			g_oppo_chip->calling_on = val->intval;
+			oppo->calling_on = val->intval;
 			break;
-#endif /*VENDOR_EDIT*/
 
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-	case POWER_SUPPLY_PROP_SHIP_MODE:
-		if (g_oppo_chip)
-			g_oppo_chip->enable_shipmode = val->intval;
-		break;
-#endif
 
-#ifdef VENDOR_EDIT
 	/* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
 	case POWER_SUPPLY_PROP_SMOOTH_SWITCH:
-		if (g_oppo_chip)
-			g_oppo_chip->smooth_switch = val->intval;
+		if (oppo)
+			oppo->smooth_switch = val->intval;
 		break;
-#endif
 
 #ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-	case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
-		if (g_oppo_chip) {
-			chg_err("[OPPO_CHG] [short_c_batt]: set update change[%d]\n", val->intval);
-			oppo_short_c_batt_update_change(g_oppo_chip, val->intval);
-			g_oppo_chip->short_c_batt.update_change = val->intval;
-		}
-		break;
 
 	case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
-		if (g_oppo_chip) {
+		if (oppo) {
 			chg_err("[short_c_batt]: set in idle[%d]\n", !!val->intval);
-			g_oppo_chip->short_c_batt.in_idle = !!val->intval;
+			oppo->short_c_batt.in_idle = !!val->intval;
 		}
 		break;
 #endif /* CONFIG_OPPO_SHORT_C_BATT_CHECK */
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK
-		case POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE:
-			if (g_oppo_chip) {
-				printk(KERN_ERR "[OPPO_CHG] [short_c_hw_check]: set is_feature_hw_on [%d]\n", val->intval);
-				g_oppo_chip->short_c_batt.is_feature_hw_on = val->intval;
-			}
-			break;
-	
-		//case POWER_SUPPLY_PROP_SHORT_C_HW_STATUS:
-		//	break;
-#endif /* CONFIG_OPPO_SHORT_C_BATT_CHECK */
-#endif /* VENDOR_EDIT */
 
 	case POWER_SUPPLY_PROP_RERUN_AICL:
 		rc = smblib_rerun_aicl(chg);
@@ -7196,30 +6554,16 @@ static int smb2_batt_prop_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_STEP_CHARGING_ENABLED:
 	case POWER_SUPPLY_PROP_SW_JEITA_ENABLED:
 		return 1;
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
 	case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:
-#ifdef VENDOR_EDIT
 /* Ji.Xu@SW.BSP.CHG, 2018-9-3 add chg current at calling */
 	case POWER_SUPPLY_PROP_CALL_MODE:
-#endif /*VENDOR_EDIT*/
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-	case POWER_SUPPLY_PROP_SHIP_MODE:
-#endif
 #ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-	case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
 	case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
 #endif
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK
-		case POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE:
-//      case POWER_SUPPLY_PROP_SHORT_C_HW_STATUS:
-#endif
-#ifdef VENDOR_EDIT
 	/* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
 	case POWER_SUPPLY_PROP_SMOOTH_SWITCH:
-#endif
 		return 1;
-#endif /* VENDOR_EDIT */
 	default:
 		break;
 	}
@@ -7243,9 +6587,9 @@ static int smb2_init_batt_psy(struct smb2 *chip)
 	struct smb_charger *chg = &chip->chg;
 	int rc = 0;
 
-	batt_cfg.drv_data = chg;
+	batt_cfg.drv_data = g_oppo_chip;
 	batt_cfg.of_node = chg->dev->of_node;
-	chg->batt_psy = power_supply_register(chg->dev,
+	chg->batt_psy = devm_power_supply_register(chg->dev,
 						   &batt_psy_desc,
 						   &batt_cfg);
 	if (IS_ERR(chg->batt_psy)) {
@@ -7260,7 +6604,7 @@ static int smb2_init_batt_psy(struct smb2 *chip)
  * VBUS REGULATOR REGISTRATION *
  ******************************/
 
-struct regulator_ops smb2_vbus_reg_ops = {
+static struct regulator_ops smb2_vbus_reg_ops = {
 	.enable = smblib_vbus_regulator_enable,
 	.disable = smblib_vbus_regulator_disable,
 	.is_enabled = smblib_vbus_regulator_is_enabled,
@@ -7302,7 +6646,7 @@ static int smb2_init_vbus_regulator(struct smb2 *chip)
  * VCONN REGULATOR REGISTRATION *
  ******************************/
 
-struct regulator_ops smb2_vconn_reg_ops = {
+static struct regulator_ops smb2_vconn_reg_ops = {
 	.enable = smblib_vconn_regulator_enable,
 	.disable = smblib_vconn_regulator_disable,
 	.is_enabled = smblib_vconn_regulator_is_enabled,
@@ -7449,7 +6793,6 @@ static int smb2_configure_typec(struct smb_charger *chg)
 	return rc;
 }
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/11, sjc Add for OTG */
 static int smb2_disable_typec(struct smb_charger *chg)
 {
@@ -7518,114 +6861,6 @@ static int smb2_disable_typec(struct smb_charger *chg)
 
 	return rc;
 }
-#endif /* VENDOR_EDIT */
-
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/04/24, sjc Add for otg id value change support */
-static void otg_enable_pmic_id_value (void)
-{
-	int rc;
-	u8 stat;
-	struct smb_charger *chg = NULL;
-
-	if (!g_oppo_chip) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: smb2_chg not ready!\n", __func__);
-		return;
-	}
-	chg = &g_oppo_chip->pmic_spmi.smb2_chip->chg;
-
-	/* ENABLE TYPE-C MODULE */
-	rc = smblib_masked_write(chg, 0x1368, 0x01, 0x0);//bit[0]=0
-	if (rc < 0) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: Couldn't clear 0x1368[0] rc=%d\n", __func__, rc);
-	}
-
-	rc = smblib_read(chg, 0x1368, &stat);
-	if (rc < 0) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: Couldn't read 0x1368 rc=%d\n", __func__, rc);
-	} else {
-		printk(KERN_ERR "[OPPO_CHG][%s]: reg0x1368[0x%x], bit[0]=0\n", __func__, stat);
-	}
-}
-
-static void otg_disable_pmic_id_value (void)
-{
-	int rc;
-	u8 stat;
-	struct smb_charger *chg = NULL;
-
-	if (!g_oppo_chip) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: smb2_chg not ready!\n", __func__);
-		return;
-	}
-	chg = &g_oppo_chip->pmic_spmi.smb2_chip->chg;
-
-	/* DISABLE TYPE-C MODULE */
-	rc = smblib_masked_write(chg, 0x1368, 0x01, 0x1);//bit[0]=1
-	if (rc < 0) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: Couldn't set 0x1368[0] rc=%d\n", __func__, rc);
-	}
-
-	rc = smblib_read(chg, 0x1368, &stat);
-	if (rc < 0) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: Couldn't read 0x1368 rc=%d\n", __func__, rc);
-	} else {
-		printk(KERN_ERR "[OPPO_CHG][%s]: reg0x1368[0x%x], bit[0]=1\n", __func__, stat);
-	}
-
-	/* go to type-c mode */
-	rc = smblib_masked_write(chg, 0x1358, 0x01, 0x0);//bit[0]=0
-	if (rc < 0) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: Couldn't clear 0x1358[0] rc=%d\n", __func__, rc);
-	}
-
-	rc = smblib_read(chg, 0x1358, &stat);
-	if (rc < 0) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: Couldn't read 0x1358 rc=%d\n", __func__, rc);
-	} else {
-		printk(KERN_ERR "[OPPO_CHG][%s]: reg0x1358[0x%x], bit[0]=0\n", __func__, stat);
-	}
-
-	/* wait for mode change */
-	usleep_range(5000, 5100);
-	/* go to micro USB mode */
-	rc = smblib_masked_write(chg, 0x1358, 0x01, 0x1);//bit[0]=1
-	if (rc < 0) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: Couldn't set 0x1358[0] rc=%d\n", __func__, rc);
-	}
-
-	rc = smblib_read(chg, 0x1358, &stat);
-	if (rc < 0) {
-		printk(KERN_ERR "[OPPO_CHG][%s]: Couldn't read 0x1358 rc=%d\n", __func__, rc);
-	} else {
-		printk(KERN_ERR "[OPPO_CHG][%s]: reg0x1358[0x%x], bit[0]=1\n", __func__, stat);
-	}
-}
-
-void otg_enable_id_value (void)
-{
-	if (oppo_usbid_check_is_gpio(g_oppo_chip) == true) {
-		oppo_set_usbid_active(g_oppo_chip);
-		usbid_change_handler(0, g_oppo_chip);
-		printk(KERN_ERR "[OPPO_CHG][%s]: usbid_gpio=%d\n",
-				__func__, gpio_get_value(g_oppo_chip->normalchg_gpio.usbid_gpio));
-	} else {
-		otg_enable_pmic_id_value();
-	}
-}
-
-void otg_disable_id_value (void)
-{
-	if (oppo_usbid_check_is_gpio(g_oppo_chip) == true) {
-		oppo_set_usbid_sleep(g_oppo_chip);
-		usbid_change_handler(0, g_oppo_chip);
-		printk(KERN_ERR "[OPPO_CHG][%s]: usbid_gpio=%d\n",
-				__func__, gpio_get_value(g_oppo_chip->normalchg_gpio.usbid_gpio));
-	} else {
-		otg_disable_pmic_id_value();
-	}
-}
-#endif /* VENDOR_EDIT */
 
 static int smb2_init_hw(struct smb2 *chip)
 {
@@ -7672,25 +6907,17 @@ static int smb2_init_hw(struct smb2 *chip)
 	}
 
 	/* set OTG current limit */
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/08, sjc Modify for OTG */
 	rc = smblib_set_charge_param(chg, &chg->param.otg_cl,
 				(chg->wa_flags & OTG_WA) ?
 				chg->param.otg_cl.min_u : chg->otg_cl_ua);
-#else
-	rc = smblib_set_charge_param(chg, &chg->param.otg_cl,
-				(chg->wa_flags & OTG_WA) ?
-				chg->param.otg_cl.min_u : chg->otg_cl_ua);
-#endif
 	if (rc < 0) {
 		pr_err("Couldn't set otg current limit rc=%d\n", rc);
 		return rc;
 	}
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/05/27, sjc Add for OTG battery UVLO */
 	smblib_masked_write(chg, BAT_UVLO_THRESHOLD_CFG_REG, BAT_UVLO_THRESHOLD_MASK, 0x3);
-#endif
 
 	chg->boost_threshold_ua = chip->dt.boost_threshold_ua;
 
@@ -7732,20 +6959,13 @@ static int smb2_init_hw(struct smb2 *chip)
 			true, 0);
 	vote(chg->pd_disallowed_votable_indirect, MICRO_USB_VOTER,
 			chg->micro_usb_mode, 0);
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2016/12/20, sjc Modify for charging */
-	vote(chg->hvdcp_enable_votable, MICRO_USB_VOTER,
-			chg->micro_usb_mode, 0);
-#else
 	vote(chg->hvdcp_enable_votable, MICRO_USB_VOTER,
 			false, 0);
-#endif
 
 	/*
 	 * AICL configuration:
 	 * start from min and AICL ADC disable
 	 */
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/04/06, sjc Modify for charging */
 	rc = smblib_masked_write(chg, USBIN_AICL_OPTIONS_CFG_REG,
 			SUSPEND_ON_COLLAPSE_USBIN_BIT | USBIN_AICL_START_AT_MAX_BIT
@@ -7754,15 +6974,6 @@ static int smb2_init_hw(struct smb2 *chip)
 		dev_err(chg->dev, "Couldn't configure AICL rc=%d\n", rc);
 		return rc;
 	}
-#else
-	rc = smblib_masked_write(chg, USBIN_AICL_OPTIONS_CFG_REG,
-			USBIN_AICL_START_AT_MAX_BIT
-				| USBIN_AICL_ADC_EN_BIT, 0);
-	if (rc < 0) {
-		dev_err(chg->dev, "Couldn't configure AICL rc=%d\n", rc);
-		return rc;
-	}
-#endif /* VENDOR_EDIT */
 
 	/* Configure charge enable for software control; active high */
 	rc = smblib_masked_write(chg, CHGR_CFG2_REG,
@@ -7780,7 +6991,6 @@ static int smb2_init_hw(struct smb2 *chip)
 		return rc;
 	}
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/11, sjc Modify for OTG */
 	if (chg->micro_usb_mode)
 		rc = smb2_disable_typec(chg);
@@ -7791,16 +7001,6 @@ static int smb2_init_hw(struct smb2 *chip)
 			"Couldn't configure Type-C interrupts rc=%d\n", rc);
 		return rc;
 	}
-#else
-	if (!chg->micro_usb_mode) {
-		rc = smb2_configure_typec(chg);
-		if (rc < 0) {
-			dev_err(chg->dev,
-				"Couldn't configure Type-C rc=%d\n", rc);
-			return rc;
-		}
-	}
-#endif /* VENDOR_EDIT */
 
 	/* configure VCONN for software control */
 	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
@@ -7860,7 +7060,6 @@ static int smb2_init_hw(struct smb2 *chip)
 		return rc;
 	}
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/02/14, sjc Add for charging */
 	/* disable FG default iterm */
 	rc = smblib_masked_write(chg, FG_UPDATE_CFG_2_SEL_REG,
@@ -7875,7 +7074,6 @@ static int smb2_init_hw(struct smb2 *chip)
 		dev_err(chg->dev, "Couldn't disable PM660 iterm override rc=%d\n",
 			rc);
 	}
-#endif
 
 	/* disable h/w autonomous parallel charging control */
 	rc = smblib_masked_write(chg, MISC_CFG_REG,
@@ -7886,39 +7084,24 @@ static int smb2_init_hw(struct smb2 *chip)
 			rc);
 		return rc;
 	}
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/02/22, sjc Add for GPS */
 	/* disable FG ESR for GPS, NOTE: this is not final solution */
 	rc = smblib_write(chg, 0x4169, 0x0);
-#endif
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/29, sjc Add for TYPE_C_CHANGE_IRQ storm(and counter current) */
 	smblib_masked_write(chg, 0x1380, 0x03, 0x3);
 	smblib_masked_write(chg, 0x1365, 0x03, 0x3);
-#endif
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/06/28, sjc Add for reducing DCD timeout */
 	smblib_masked_write(chg, 0x1363, 0x20, 0);
-#endif
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/06/29, sjc Add for reducing chg delay after unsuspend */
 	smblib_masked_write(chg, 0x1052, 0x02, 0);
 	smblib_masked_write(chg, 0x1053, 0x40, 0);
-#endif
 
-#ifdef VENDOR_EDIT
 // wenbin.liu@BSP.CHG.Gauge, 2017/12/13
 // Add for disable  thermal cfg
 	smblib_masked_write(chg, 0x1670, 0xff, 0);
-#endif /*VENDOR_EDIT*/
-
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/04/24, sjc Add for otg id value change support */
-	otg_disable_pmic_id_value();
-#endif
 
 	/* configure float charger options */
 	switch (chip->dt.float_option) {
@@ -8067,6 +7250,7 @@ static int smb2_chg_config_init(struct smb2 *chip)
 	}
 
 	pmic_rev_id = get_revid_data(revid_dev_node);
+	of_node_put(revid_dev_node);
 	if (IS_ERR_OR_NULL(pmic_rev_id)) {
 		/*
 		 * the revid peripheral must be registered, any failure
@@ -8078,7 +7262,7 @@ static int smb2_chg_config_init(struct smb2 *chip)
 
 	switch (pmic_rev_id->pmic_subtype) {
 	case PMI8998_SUBTYPE:
-		chip->chg.smb_version = PMI8998_SUBTYPE;
+		chip->chg.chg_param.smb_version = PMI8998_SUBTYPE;
 		chip->chg.wa_flags |= BOOST_BACK_WA | QC_AUTH_INTERRUPT_WA_BIT;
 		if (pmic_rev_id->rev4 == PMI8998_V1P1_REV4) /* PMI rev 1.1 */
 			chg->wa_flags |= QC_CHARGER_DETECTION_WA_BIT;
@@ -8093,7 +7277,7 @@ static int smb2_chg_config_init(struct smb2 *chip)
 		chg->chg_freq.freq_above_otg_threshold = 800;
 		break;
 	case PM660_SUBTYPE:
-		chip->chg.smb_version = PM660_SUBTYPE;
+		chip->chg.chg_param.smb_version = PM660_SUBTYPE;
 		chip->chg.wa_flags |= BOOST_BACK_WA | OTG_WA;
 		chg->param.freq_buck = pm660_params.freq_buck;
 		chg->param.freq_boost = pm660_params.freq_boost;
@@ -8120,19 +7304,15 @@ static int smb2_chg_config_init(struct smb2 *chip)
 
 static int smb2_determine_initial_status(struct smb2 *chip)
 {
-	struct smb_irq_data irq_data = {chip, "determine-initial-status"};
+	struct smb_irq_data irq_data = { .parent_data = chip, .name = "initial-status" };
 	struct smb_charger *chg = &chip->chg;
 
 	if (chg->bms_psy)
 		smblib_suspend_on_debug_battery(chg);
 	smblib_handle_usb_plugin(0, &irq_data);
-#ifdef VENDOR_EDIT
 	/* Jianchao.Shi@BSP.CHG.Basic, 2017/08/29, sjc Modify for using gpio as OTG ID */
 	if (oppo_usbid_check_is_gpio(g_oppo_chip) == false)
 		smblib_handle_usb_typec_change(0, &irq_data);
-#else
-	smblib_handle_usb_typec_change(0, &irq_data);
-#endif
 	smblib_handle_usb_source_change(0, &irq_data);
 	smblib_handle_chg_state_change(0, &irq_data);
 	smblib_handle_icl_change(0, &irq_data);
@@ -8351,7 +7531,6 @@ static int smb2_request_interrupt(struct smb2 *chip,
 	if (!smb2_irqs[irq_index].handler)
 		return 0;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/07/31, sjc Add for using gpio as OTG ID*/
 	if (irq_index == TYPE_C_CHANGE_IRQ/* || strcmp(irq_name, "type-c-change") == 0*/) {
 		if (g_oppo_chip && oppo_usbid_check_is_gpio(g_oppo_chip) == true) {
@@ -8361,7 +7540,6 @@ static int smb2_request_interrupt(struct smb2 *chip,
 			printk(KERN_ERR "[OPPO_CHG] usbid is PMIC\n");
 		}
 	}
-#endif
 
 	irq_data = devm_kzalloc(chg->dev, sizeof(*irq_data), GFP_KERNEL);
 	if (!irq_data)
@@ -8401,8 +7579,10 @@ static int smb2_request_interrupts(struct smb2 *chip)
 		of_property_for_each_string(child, "interrupt-names",
 					    prop, name) {
 			rc = smb2_request_interrupt(chip, child, name);
-			if (rc < 0)
+			if (rc < 0) {
+				of_node_put(child);
 				return rc;
+			}
 		}
 	}
 	if (chg->irq_info[USBIN_ICL_CHANGE_IRQ].irq)
@@ -8422,6 +7602,8 @@ static void smb2_free_interrupts(struct smb_charger *chg)
 
 			devm_free_irq(chg->dev, smb2_irqs[i].irq,
 					smb2_irqs[i].irq_data);
+			smb2_irqs[i].irq = 0;
+			smb2_irqs[i].irq_data = NULL;
 		}
 	}
 }
@@ -8462,10 +7644,8 @@ static int force_dc_psy_update_write(void *data, u64 val)
 {
 	struct smb_charger *chg = data;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/05/09, sjc Add for charging */
 	if (chg->dc_psy)
-#endif
 		power_supply_changed(chg->dc_psy);
 
 	return 0;
@@ -8511,14 +7691,15 @@ static void smb2_create_debugfs(struct smb2 *chip)
 #endif
 
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/05/22, sjc Add for dump registers */
 static bool d_reg_mask = false;
 static ssize_t dump_registers_mask_write(struct file *file, const char __user *buff, size_t count, loff_t *ppos)
 {
-	char mask[16];
+	char mask[16] = {};
 
-	if (copy_from_user(&mask, buff, count)) {
+	if (count >= sizeof(mask))
+		return -EINVAL;
+	if (copy_from_user(mask, buff, count)) {
 		chg_err("dump_registers_mask_write error.\n");
 		return -EFAULT;
 	}
@@ -8544,15 +7725,12 @@ static const struct file_operations dump_registers_mask_fops = {
 
 static void init_proc_dump_registers_mask(void)
 {
-	if (!proc_create("d_reg_mask", S_IWUSR | S_IWGRP | S_IWOTH, NULL, &dump_registers_mask_fops)) {
+	if (!proc_create("d_reg_mask", 0200, NULL, &dump_registers_mask_fops)) {
 		printk(KERN_ERR "proc_create dump_registers_mask_fops fail\n");
 	}
 }
-#endif /* VENDOR_EDIT */
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
-#ifndef USE_8998_FILE
 //static int get_boot_mode(void);
 static int smbchg_usb_suspend_disable(struct oppo_chg_chip *chip);
 static int smbchg_usb_suspend_enable(struct oppo_chg_chip *chip);
@@ -8591,7 +7769,7 @@ static void dump_regs(struct oppo_chg_chip *chip)
 			chg_debug("SMBCHG_REG: 0x%04x # [ 0x%02x / 0x%02x / 0x%02x / 0x%02x ], "
 				"[ 0x%02x / 0x%02x / 0x%02x / 0x%02x ], [ 0x%02x / 0x%02x / 0x%02x / 0x%02x ], "
 				"[ 0x%02x / 0x%02x / 0x%02x / 0x%02x ]\n", base[j] + (16*i), stat[0], stat[1], stat[2],
-				stat[3], stat[4], stat[5], stat[6], stat[7], stat[8], stat[9], stat[10], 
+				stat[3], stat[4], stat[5], stat[6], stat[7], stat[8], stat[9], stat[10],
 				stat[11], stat[12], stat[13], stat[14], stat[15]);
 		}
 		msleep(10);
@@ -9112,24 +8290,16 @@ static bool qcom_check_charger_resume(struct oppo_chg_chip *chip)
 
 static int smbchg_get_chargerid_volt(struct oppo_chg_chip *chip)
 {
-	int rc = 0;
-	int chargerid_volt = 0;
-	struct qpnp_vadc_result results;
+	int voltage_uv;
+	int rc;
 
-	if (!chip->pmic_spmi.pm660_vadc_dev) {
-		chg_err("pm660_vadc_dev NULL\n");
+	rc = iio_read_channel_processed(chip->pmic_spmi.charger_id, &voltage_uv);
+	if (rc < 0) {
+		dev_err(chip->dev, "Couldn't read charger ID voltage: %d\n", rc);
 		return 0;
 	}
 
-	rc = qpnp_vadc_read(chip->pmic_spmi.pm660_vadc_dev, P_MUX3_1_1, &results);
-	if (rc) {
-		chg_err("unable to read pm660_vadc_dev P_MUX3_1_1 rc = %d\n", rc);
-		return 0;
-	}
-	chargerid_volt = (int)results.physical / 1000;
-	chg_err("chargerid_volt: %d\n", chargerid_volt);
-
-	return chargerid_volt;
+	return voltage_uv / 1000;
 }
 
 static int smbchg_chargerid_switch_gpio_init(struct oppo_chg_chip *chip)
@@ -9140,21 +8310,21 @@ static int smbchg_chargerid_switch_gpio_init(struct oppo_chg_chip *chip)
 		return -EINVAL;
 	}
 
-	chip->normalchg_gpio.chargerid_switch_active = 
+	chip->normalchg_gpio.chargerid_switch_active =
 			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "chargerid_switch_active");
 	if (IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_active)) {
 		chg_err("get chargerid_switch_active fail\n");
 		return -EINVAL;
 	}
 
-	chip->normalchg_gpio.chargerid_switch_sleep = 
+	chip->normalchg_gpio.chargerid_switch_sleep =
 			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "chargerid_switch_sleep");
 	if (IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_sleep)) {
 		chg_err("get chargerid_switch_sleep fail\n");
 		return -EINVAL;
 	}
 
-	chip->normalchg_gpio.chargerid_switch_default = 
+	chip->normalchg_gpio.chargerid_switch_default =
 			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "chargerid_switch_default");
 	if (IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_default)) {
 		chg_err("get chargerid_switch_default fail\n");
@@ -9169,7 +8339,7 @@ static int smbchg_chargerid_switch_gpio_init(struct oppo_chg_chip *chip)
 	return 0;
 }
 
-void smbchg_set_chargerid_switch_val(struct oppo_chg_chip *chip, int value)
+static void smbchg_set_chargerid_switch_val(struct oppo_chg_chip *chip, int value)
 {
 	if (chip->normalchg_gpio.chargerid_switch_gpio <= 0) {
 		chg_err("chargerid_switch_gpio not exist, return\n");
@@ -9189,14 +8359,6 @@ void smbchg_set_chargerid_switch_val(struct oppo_chg_chip *chip, int value)
 		chg_err("adapter update or btb_temp_over, return\n");
 		return;
 	}
-#if 0
-	if (chip->pmic_spmi.not_support_1200ma && !value && !is_usb_present(chip)) {
-	/* BugID 879716 : Solve some situatuion ChargerID is not 0 mV when usb is not present */
-	// wenbin.liu@BSP.CHG.Basic, 2016/11/14
-		chip->chargerid_volt = 0;
-		chip->chargerid_volt_got = false;
-	}
-#endif
 	if (value) {
 		gpio_direction_output(chip->normalchg_gpio.chargerid_switch_gpio, 1);
 		pinctrl_select_state(chip->normalchg_gpio.pinctrl,
@@ -9206,7 +8368,7 @@ void smbchg_set_chargerid_switch_val(struct oppo_chg_chip *chip, int value)
 		pinctrl_select_state(chip->normalchg_gpio.pinctrl,
 				chip->normalchg_gpio.chargerid_switch_default);
 	}
-	chg_err("set value:%d, gpio_val:%d\n", 
+	chg_err("set value:%d, gpio_val:%d\n",
 		value, gpio_get_value(chip->normalchg_gpio.chargerid_switch_gpio));
 }
 
@@ -9227,7 +8389,6 @@ static int smbchg_get_chargerid_switch_val(struct oppo_chg_chip *chip)
 	return gpio_get_value(chip->normalchg_gpio.chargerid_switch_gpio);
 }
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/07/31, sjc Add for using gpio as OTG ID*/
 static int oppo_usbid_gpio_init(struct oppo_chg_chip *chip)
 {
@@ -9246,62 +8407,31 @@ static int oppo_usbid_gpio_init(struct oppo_chg_chip *chip)
 		return -EINVAL;
 	}
 
-	chip->normalchg_gpio.usbid_sleep =
-			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl,
-				"usbid_sleep");
-	if (IS_ERR_OR_NULL(chip->normalchg_gpio.usbid_sleep)) {
-		chg_err("get usbid_sleep fail\n");
+	if (gpio_direction_input(chip->normalchg_gpio.usbid_gpio))
 		return -EINVAL;
-	}
+	return pinctrl_select_state(chip->normalchg_gpio.pinctrl,
+				    chip->normalchg_gpio.usbid_active);
+}
 
-	if (chip->normalchg_gpio.usbid_gpio > 0) {
-		gpio_direction_output(chip->normalchg_gpio.usbid_gpio, 0);
-	}
+static int oppo_usbid_irq_register(struct oppo_chg_chip *chip)
+{
+	int irq, rc;
 
-	pinctrl_select_state(chip->normalchg_gpio.pinctrl,
-		chip->normalchg_gpio.usbid_sleep);
+	irq = gpio_to_irq(chip->normalchg_gpio.usbid_gpio);
+	if (irq < 0)
+		return irq;
+	rc = devm_request_threaded_irq(chip->dev, irq, NULL, usbid_change_handler,
+				       IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+				       "usbid-change", chip);
+	if (rc)
+		return rc;
 
+	chip->normalchg_gpio.usbid_irq = irq;
+	usbid_change_handler(0, chip);
 	return 0;
 }
 
-static void oppo_set_usbid_active(struct oppo_chg_chip *chip)
-{
-	gpio_direction_input(chip->normalchg_gpio.usbid_gpio);// in
-	pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.usbid_active);// PULL_UP
-}
-
-static void oppo_set_usbid_sleep(struct oppo_chg_chip *chip)
-{
-	gpio_direction_output(chip->normalchg_gpio.usbid_gpio, 0);
-	pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.usbid_sleep);// no_PULL
-}
-
-static void oppo_usbid_irq_init(struct oppo_chg_chip *chip)
-{
-	chip->normalchg_gpio.usbid_irq = gpio_to_irq(chip->normalchg_gpio.usbid_gpio);
-}
-
-static void oppo_usbid_irq_register(struct oppo_chg_chip *chip)
-{
-	int retval = 0;
-	union power_supply_propval ret = {0,};
-
-	oppo_set_usbid_active(chip);
-
-	retval = devm_request_threaded_irq(chip->dev, chip->normalchg_gpio.usbid_irq, NULL,
-			usbid_change_handler, IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING | IRQF_ONESHOT,
-			"usbid-change", chip);
-	if (retval < 0) {
-		chg_err("Unable to request usbid-change irq: %d\n", retval);
-	}
-
-	power_supply_get_property(chip->usb_psy, POWER_SUPPLY_PROP_OTG_SWITCH, &ret);
-	if (ret.intval == false) {
-		oppo_set_usbid_sleep(chip);
-	}
-}
-
-bool oppo_usbid_check_is_gpio(struct oppo_chg_chip *chip)
+static bool oppo_usbid_check_is_gpio(struct oppo_chg_chip *chip)
 {
 	unsigned int project = get_project();
 	unsigned char pcb_version = get_PCB_Version();
@@ -9326,10 +8456,8 @@ bool oppo_usbid_check_is_gpio(struct oppo_chg_chip *chip)
 	}
 	return false;
 }
-#endif /* VENDOR_EDIT */
 
 
-#ifdef VENDOR_EDIT//Fanhong.Kong@PSW.BSP.CHG,add 2017/12/02 for shipmode  stm6620
 static bool oppo_ship_check_is_gpio(struct oppo_chg_chip *chip)
 {
 	if (gpio_is_valid(chip->normalchg_gpio.ship_gpio))
@@ -9341,16 +8469,16 @@ static bool oppo_ship_check_is_gpio(struct oppo_chg_chip *chip)
 static int oppo_ship_gpio_init(struct oppo_chg_chip *chip)
 {
 	chip->normalchg_gpio.pinctrl = devm_pinctrl_get(chip->dev);
-	chip->normalchg_gpio.ship_active = 
-		pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, 
+	chip->normalchg_gpio.ship_active =
+		pinctrl_lookup_state(chip->normalchg_gpio.pinctrl,
 			"ship_active");
 
 	if (IS_ERR_OR_NULL(chip->normalchg_gpio.ship_active)) {
 		chg_err("get ship_active fail\n");
 		return -EINVAL;
 	}
-	chip->normalchg_gpio.ship_sleep = 
-			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, 
+	chip->normalchg_gpio.ship_sleep =
+			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl,
 				"ship_sleep");
 	if (IS_ERR_OR_NULL(chip->normalchg_gpio.ship_sleep)) {
 		chg_err("get ship_sleep fail\n");
@@ -9370,9 +8498,9 @@ static void smbchg_enter_shipmode(struct oppo_chg_chip *chip)
 {
 	int i = 0;
 	chg_err("enter\n");
-	
+
 	if (oppo_ship_check_is_gpio(chip) == true) {
-		chg_debug("select gpio control\n");		
+		chg_debug("select gpio control\n");
 		if (!IS_ERR_OR_NULL(chip->normalchg_gpio.ship_active)) {
 			pinctrl_select_state(chip->normalchg_gpio.pinctrl,
 				chip->normalchg_gpio.ship_sleep);
@@ -9382,7 +8510,7 @@ static void smbchg_enter_shipmode(struct oppo_chg_chip *chip)
 			mdelay(3);
 			gpio_direction_output(chip->normalchg_gpio.ship_gpio, 0);
 			mdelay(3);
-		}		
+		}
 		chg_debug("power off after 15s\n");
 	}
 }
@@ -9399,30 +8527,19 @@ static bool oppo_shortc_check_is_gpio(struct oppo_chg_chip *chip)
 static int oppo_shortc_gpio_init(struct oppo_chg_chip *chip)
 {
 	chip->normalchg_gpio.pinctrl = devm_pinctrl_get(chip->dev);
-	chip->normalchg_gpio.shortc_active = 
-		pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, 
+	chip->normalchg_gpio.shortc_active =
+		pinctrl_lookup_state(chip->normalchg_gpio.pinctrl,
 			"shortc_active");
 
 	if (IS_ERR_OR_NULL(chip->normalchg_gpio.shortc_active)) {
 		chg_err("get shortc_active fail\n");
 		return -EINVAL;
-	}	
+	}
 
 	pinctrl_select_state(chip->normalchg_gpio.pinctrl,
 		chip->normalchg_gpio.shortc_active);
 	return 0;
 }
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK	
-static bool oppo_chg_get_shortc_hw_gpio_status(struct oppo_chg_chip *chip)
-{
-	bool shortc_hw_status = 1;
-
-	if(oppo_shortc_check_is_gpio(chip) == true) {	
-		shortc_hw_status = !!(gpio_get_value(chip->normalchg_gpio.shortc_gpio));
-	}
-	return shortc_hw_status;
-}
-#else
 static bool oppo_chg_get_shortc_hw_gpio_status(struct oppo_chg_chip *chip)
 {
 	bool shortc_hw_status = 1;
@@ -9431,9 +8548,7 @@ static bool oppo_chg_get_shortc_hw_gpio_status(struct oppo_chg_chip *chip)
 }
 
 
-#endif	
 
-#endif /* VENDOR_EDIT */
 
 static bool smbchg_need_to_check_ibatt(struct oppo_chg_chip *chip)
 {
@@ -9483,7 +8598,7 @@ static int opchg_get_charger_type(void)
 
 	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB_CDP)
 		return POWER_SUPPLY_TYPE_USB;
-	
+
 	return chg->real_charger_type;
 }
 
@@ -9557,48 +8672,12 @@ static int smbchg_get_boot_reason(void)
 	return 0;
 }
 
-#ifdef VENDOR_EDIT
 /* Ji.Xu PSW.BSP.CHG  2018-07-23  Save battery capacity to persist partition */
+/* BQ27541 retains its state of charge across AP reboots. */
 static int oppo_chg_get_shutdown_soc(void)
 {
-		int rc, shutdown_soc;
-		union power_supply_propval ret = {0, };
-		struct smb_charger *chg = NULL;
-
-	        chg = &g_oppo_chip->pmic_spmi.smb2_chip->chg;
-
-		if (!g_oppo_chip || !chg || !chg->bms_psy) {
-			chg_err("chip not ready\n");
-			return 0;
-		}
-
-		rc = chg->bms_psy->desc->get_property(chg->bms_psy, POWER_SUPPLY_PROP_RESTORE_SOC, &ret);
-		if (rc) {
-				chg_err("bms psy doesn't support soc restore rc = %d\n", rc);
-				goto restore_soc_err;
-		}
-
-		shutdown_soc = ret.intval;
-		if (shutdown_soc >= 0 && shutdown_soc <= 100) {
-				chg_debug("get restored soc = %d\n", shutdown_soc);
-				return shutdown_soc;
-		} else {
-				chg_err("get restored soc = %d\n", shutdown_soc);
-				goto restore_soc_err;
-		}
-
-restore_soc_err:
-		rc = chg->bms_psy->desc->get_property(chg->bms_psy, POWER_SUPPLY_PROP_CAPACITY, &ret);
-		if (rc) {
-				chg_err("get soc error, return default 50, rc = %d\n",rc);
-				return 50;
-		}
-		chg_debug("use QG soc = %d\n", ret.intval);
-
-		return ret.intval;
-
+	return oppo_gauge_get_batt_soc();
 }
-#endif
 
 static int oppo_chg_backup_soc(int backup_soc)
 {
@@ -9743,18 +8822,14 @@ close_time:
  */
 static int oppo_chg_get_dyna_aicl_result(struct oppo_chg_chip *chip)
 {
-	struct power_supply *usb_psy = NULL;
-	union power_supply_propval pval = {0, };
+	union power_supply_propval current_ua;
+	int rc;
 
-	usb_psy = power_supply_get_by_name("usb");
-	if (usb_psy) {
-		power_supply_get_property(usb_psy,
-				POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED,
-				&pval);
-		return pval.intval / 1000;
-	}
-
-	return 1000;
+	rc = smblib_get_prop_input_current_settled(&chip->pmic_spmi.smb2_chip->chg,
+						   &current_ua);
+	if (rc < 0)
+		return 0;
+	return current_ua.intval / 1000;
 }
 #endif /* CONFIG_OPPO_SHORT_C_BATT_CHECK */
 
@@ -9802,16 +8877,13 @@ static int smb2_pm_resume(struct device *dev)
 		return 0;
 
 	rc = get_current_time(&resume_tm_sec);
-	if (rc || suspend_tm_sec == -1) {
+	if (rc || suspend_tm_sec == -1 || resume_tm_sec < suspend_tm_sec) {
 		chg_err("RTC read failed\n");
 		sleep_time = 0;
 	} else {
 		sleep_time = resume_tm_sec - suspend_tm_sec;
 	}
 
-	if (sleep_time < 0) {
-		sleep_time = 0;
-	}
 
 	oppo_chg_soc_update_when_resume(sleep_time);
 
@@ -9836,7 +8908,7 @@ static const struct dev_pm_ops smb2_pm_ops = {
 	.suspend		= smb2_pm_suspend,
 };
 
-struct oppo_chg_operations  smb2_chg_ops = {
+static struct oppo_chg_operations  smb2_chg_ops = {
 	.dump_registers = dump_regs,
 	.kick_wdt = smbchg_kick_wdt,
 	.hardware_init = oppo_chg_hw_init,
@@ -9862,24 +8934,6 @@ struct oppo_chg_operations  smb2_chg_ops = {
 	.get_chargerid_switch_val = smbchg_get_chargerid_switch_val,
 	.need_to_check_ibatt = smbchg_need_to_check_ibatt,
 	.get_chg_current_step = smbchg_get_chg_current_step,
-#ifdef CONFIG_OPPO_CHARGER_MTK
-	.get_charger_type = mt_power_supply_type_check,
-	.get_charger_volt = battery_meter_get_charger_voltage,
-	.check_chrdet_status = pmic_chrdet_status,
-	.get_instant_vbatt = battery_meter_get_battery_voltage,
-	.get_boot_mode = get_boot_mode,
-	.get_boot_reason = get_boot_reason,
-#ifdef CONFIG_MTK_HAFG_20
-	.get_rtc_soc = get_rtc_spare_oppo_fg_value,
-	.set_rtc_soc = set_rtc_spare_oppo_fg_value,
-#else
-	.get_rtc_soc = get_rtc_spare_fg_value,
-	.set_rtc_soc = set_rtc_spare_fg_value,
-#endif	/* CONFIG_MTK_HAFG_20 */
-	.set_power_off = mt_power_off,
-	.usb_connect = mt_usb_connect,
-	.usb_disconnect = mt_usb_disconnect,
-#else
 	.get_charger_type = opchg_get_charger_type,
 	.get_charger_volt = qpnp_get_prop_charger_voltage_now,
 	.check_chrdet_status = oppo_chg_is_usb_present,
@@ -9895,7 +8949,6 @@ struct oppo_chg_operations  smb2_chg_ops = {
 	.otg_pulse_skip_disable = smbchg_set_prop_flash_active,
 	.set_dp_dm = smbchg_dp_dm,
 	.calc_flash_current = smbchg_calc_max_flash_current,
-#endif	/* CONFIG_OPPO_CHARGER_MTK */
 #ifdef CONFIG_OPPO_RTC_DET_SUPPORT
 	.check_rtc_reset = rtc_reset_check,
 #endif
@@ -9907,10 +8960,7 @@ struct oppo_chg_operations  smb2_chg_ops = {
 //#endif
 
 };
-#endif
-#endif /* VENDOR_EDIT */
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/05/12, sjc Add for BOB noise*/
 #define REGULATOR_MODE_FAST			0x1
 #define REGULATOR_MODE_NORMAL			0x2
@@ -10009,36 +9059,37 @@ int pm660l_bob_regulator_set_mode(unsigned int mode)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(pm660l_bob_regulator_set_mode);
-#endif /* VENDOR_EDIT */
+
+static const unsigned int smblib_extcon_cable[] = {
+	EXTCON_USB,
+	EXTCON_USB_HOST,
+	EXTCON_NONE,
+};
 
 static int smb2_probe(struct platform_device *pdev)
 {
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
 	struct oppo_chg_chip *oppo_chip;
-	struct power_supply *main_psy = NULL;
 	union power_supply_propval pval = {0, };
-#endif
 	struct smb2 *chip;
 	struct smb_charger *chg;
 	int rc = 0;
-	union power_supply_propval val;
-	int usb_present, batt_present, batt_health, batt_charge_type;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
 	chg_debug("SMB2_Probe Start\n");
+	rc = oppo_project_info_init();
+	if (rc)
+		return rc;
+
 	if (oppo_gauge_check_chip_is_null()) {
 		chg_err("gauge chip null, will do after bettery init.\n");
 		return -EPROBE_DEFER;
 	}
-#endif
 
 	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
 	if (!chip)
 		return -ENOMEM;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
 	oppo_chip = devm_kzalloc(&pdev->dev, sizeof(*oppo_chip), GFP_KERNEL);
 	if (!oppo_chip)
@@ -10047,8 +9098,6 @@ static int smb2_probe(struct platform_device *pdev)
 	oppo_chip->pmic_spmi.smb2_chip = chip;
 	oppo_chip->chg_ops = &smb2_chg_ops;
 	oppo_chip->dev = &pdev->dev;
-	g_oppo_chip = oppo_chip;
-#endif
 	chg = &chip->chg;
 	chg->dev = &pdev->dev;
 	chg->param = v1_params;
@@ -10058,27 +9107,13 @@ static int smb2_probe(struct platform_device *pdev)
 	chg->irq_info = smb2_irqs;
 	chg->name = "PMI";
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/08/10, sjc Add for charging */
 	chg->pre_current_ma = -1;
-#endif
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/22, sjc Add for charging*/
-	if (of_find_property(oppo_chip->dev->of_node, "qcom,pm660chg-vadc", NULL)) {
-		oppo_chip->pmic_spmi.pm660_vadc_dev = qpnp_get_vadc(oppo_chip->dev, "pm660chg");
-		if (IS_ERR(oppo_chip->pmic_spmi.pm660_vadc_dev)) {
-			rc = PTR_ERR(oppo_chip->pmic_spmi.pm660_vadc_dev);
-			oppo_chip->pmic_spmi.pm660_vadc_dev = NULL;
-			if (rc != -EPROBE_DEFER)
-				chg_err("Couldn't get vadc rc=%d\n", rc);
-			else {
-				chg_err("Couldn't get vadc, try again...\n");
-				return -EPROBE_DEFER;
-			}
-		}
-	}
-#endif
+	oppo_chip->pmic_spmi.charger_id = devm_iio_channel_get(chg->dev, "charger_id");
+	if (IS_ERR(oppo_chip->pmic_spmi.charger_id))
+		return PTR_ERR(oppo_chip->pmic_spmi.charger_id);
 
 	chg->regmap = dev_get_regmap(chg->dev->parent, NULL);
 	if (!chg->regmap) {
@@ -10093,16 +9128,17 @@ static int smb2_probe(struct platform_device *pdev)
 		return rc;
 	}
 
+	g_oppo_chip = oppo_chip;
 	rc = smb2_parse_dt(chip);
 	if (rc < 0) {
 		pr_err("Couldn't parse device tree rc=%d\n", rc);
-		goto cleanup;
+		goto clear_chip;
 	}
 
 	rc = smblib_init(chg);
 	if (rc < 0) {
 		pr_err("Smblib_init failed rc=%d\n", rc);
-		goto cleanup;
+		goto clear_chip;
 	}
 
 	/* set driver data before resources request it */
@@ -10144,23 +9180,13 @@ static int smb2_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Delete for charging*/
-	rc = smb2_init_dc_psy(chip);
-	if (rc < 0) {
-		pr_err("Couldn't initialize dc psy rc=%d\n", rc);
-		goto cleanup;
-	}
-#endif
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/03/07, sjc Add for charging*/
 	rc = smb2_init_ac_psy(chip);
 	if (rc < 0) {
 		pr_err("Couldn't initialize ac psy rc=%d\n", rc);
 		goto cleanup;
 	}
-#endif
 
 	rc = smb2_init_usb_psy(chip);
 	if (rc < 0) {
@@ -10186,7 +9212,6 @@ static int smb2_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/04/11, sjc Add for charging*/
 	if (oppo_chg_is_usb_present()) {
 		rc = smblib_masked_write(chg, CHARGING_ENABLE_CMD_REG,
@@ -10199,26 +9224,11 @@ static int smb2_probe(struct platform_device *pdev)
 		if (rc < 0)
 			pr_err("Couldn't enable at bootup rc=%d\n", rc);
 	}
-#endif
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
-	oppo_chg_parse_dt(oppo_chip);
-	oppo_chg_init(oppo_chip);
-	main_psy = power_supply_get_by_name("main");
-	if (main_psy) {
-		pval.intval = 1000 * oppo_chg_get_fv(oppo_chip);
-		chg_debug("init fv = %d\n", pval.intval);
-		power_supply_set_property(main_psy,
-				POWER_SUPPLY_PROP_VOLTAGE_MAX,
-				&pval);
-		pval.intval = 1000 * oppo_chg_get_charging_current(oppo_chip);
-		chg_debug("init current = %d\n", pval.intval);
-		power_supply_set_property(main_psy,
-				POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
-				&pval);
-	}
-#endif
+	rc = oppo_chg_parse_dt(oppo_chip);
+	if (rc < 0)
+		goto cleanup;
 
 	rc = smb2_determine_initial_status(chip);
 	if (rc < 0) {
@@ -10233,11 +9243,12 @@ static int smb2_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/07/31, sjc Add for using gpio as OTG ID*/
-	if (oppo_usbid_check_is_gpio(oppo_chip) == true)
-		oppo_usbid_irq_register(oppo_chip);
-#endif
+	if (oppo_usbid_check_is_gpio(oppo_chip)) {
+		rc = oppo_usbid_irq_register(oppo_chip);
+		if (rc)
+			goto cleanup;
+	}
 
 	rc = smb2_post_init(chip);
 	if (rc < 0) {
@@ -10245,106 +9256,34 @@ static int smb2_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
-	smb2_create_debugfs(chip);
+	rc = oppo_chg_init(oppo_chip);
+	if (rc < 0)
+		goto cleanup;
 
-
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2016/12/26, sjc Add for charging*/
-	g_oppo_chip->authenticate = oppo_gauge_get_batt_authenticate();
-	if(!g_oppo_chip->authenticate)
-		smbchg_charging_disble(g_oppo_chip);
+	pval.intval = 1000 * oppo_chg_get_fv(oppo_chip);
+	power_supply_set_property(chg->usb_main_psy, POWER_SUPPLY_PROP_VOLTAGE_MAX, &pval);
+	pval.intval = 1000 * oppo_chg_get_charging_current(oppo_chip);
+	power_supply_set_property(chg->usb_main_psy,
+				  POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, &pval);
+	oppo_chip->authenticate = oppo_gauge_get_batt_authenticate();
+	if (!oppo_chip->authenticate)
+		smbchg_charging_disble(oppo_chip);
+	smp_store_release(&vooc_smb, chg);
 	oppo_chg_wake_update_work();
-	oppo_tbatt_power_off_task_init(oppo_chip);
-#endif
-
-	rc = smblib_get_prop_usb_present(chg, &val);
-	if (rc < 0) {
-		pr_err("Couldn't get usb present rc=%d\n", rc);
-		goto cleanup;
-	}
-	usb_present = val.intval;
-
-	rc = smblib_get_prop_batt_present(chg, &val);
-	if (rc < 0) {
-		pr_err("Couldn't get batt present rc=%d\n", rc);
-		goto cleanup;
-	}
-	batt_present = val.intval;
-
-#ifndef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/04/27, sjc Modify for charging */
-	rc = smblib_get_prop_batt_health(chg, &val);
-	if (rc < 0) {
-		pr_err("Couldn't get batt health rc=%d\n", rc);
-		val.intval = POWER_SUPPLY_HEALTH_UNKNOWN;
-	}
-	batt_health = val.intval;
-#else
-	batt_health = oppo_chg_get_prop_batt_health(oppo_chip);
-#endif
-
-	rc = smblib_get_prop_batt_charge_type(chg, &val);
-	if (rc < 0) {
-		pr_err("Couldn't get batt charge type rc=%d\n", rc);
-		goto cleanup;
-	}
-	batt_charge_type = val.intval;
-
 	device_init_wakeup(chg->dev, true);
-#ifdef VENDOR_EDIT
-/* Jianchao.Shi@BSP.CHG.Basic, 2017/05/22, sjc Add for dump register */
+	smb2_create_debugfs(chip);
 	init_proc_dump_registers_mask();
-#endif
-#ifdef VENDOR_EDIT
-// wenbin.liu@BSP.CHG.Basic, 2017/09/21
-// Add for charge log
-	chg_debug("QPNP SMB2 probed successfully usb:present=%d type=%d batt:present = %d health = %d charge = %d\n",
-		usb_present, chg->real_charger_type,
-		batt_present, batt_health, batt_charge_type);
-#else
-	pr_info("QPNP SMB2 probed successfully usb:present=%d type=%d batt:present = %d health = %d charge = %d\n",
-		usb_present, chg->real_charger_type,
-		batt_present, batt_health, batt_charge_type);
-#endif /*VENDOR_EDIT*/
-
-	return rc;
+	return 0;
 
 cleanup:
+	if (oppo_chip->normalchg_gpio.usbid_irq > 0)
+		devm_free_irq(chg->dev, oppo_chip->normalchg_gpio.usbid_irq, oppo_chip);
 	smb2_free_interrupts(chg);
-	if (chg->batt_psy)
-		power_supply_unregister(chg->batt_psy);
-	if (chg->usb_main_psy)
-		power_supply_unregister(chg->usb_main_psy);
-	if (chg->usb_psy)
-		power_supply_unregister(chg->usb_psy);
-	if (chg->usb_port_psy)
-		power_supply_unregister(chg->usb_port_psy);
-	if (chg->dc_psy)
-		power_supply_unregister(chg->dc_psy);
-	if (chg->vconn_vreg && chg->vconn_vreg->rdev)
-		devm_regulator_unregister(chg->dev, chg->vconn_vreg->rdev);
-	if (chg->vbus_vreg && chg->vbus_vreg->rdev)
-		devm_regulator_unregister(chg->dev, chg->vbus_vreg->rdev);
-
 	smblib_deinit(chg);
-
 	platform_set_drvdata(pdev, NULL);
+clear_chip:
+	g_oppo_chip = NULL;
 	return rc;
-}
-
-static int smb2_remove(struct platform_device *pdev)
-{
-	struct smb2 *chip = platform_get_drvdata(pdev);
-	struct smb_charger *chg = &chip->chg;
-
-	power_supply_unregister(chg->batt_psy);
-	power_supply_unregister(chg->usb_psy);
-	power_supply_unregister(chg->usb_port_psy);
-	regulator_unregister(chg->vconn_vreg->rdev);
-	regulator_unregister(chg->vbus_vreg->rdev);
-
-	platform_set_drvdata(pdev, NULL);
-	return 0;
 }
 
 static void smb2_shutdown(struct platform_device *pdev)
@@ -10352,13 +9291,11 @@ static void smb2_shutdown(struct platform_device *pdev)
 	struct smb2 *chip = platform_get_drvdata(pdev);
 	struct smb_charger *chg = &chip->chg;
 
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/22, sjc Add for charging*/
 	if (g_oppo_chip) {
 		smbchg_set_chargerid_switch_val(g_oppo_chip, 0);
 		msleep(30);
 	}
-#endif
 	/* disable all interrupts */
 	smb2_disable_interrupts(chg);
 
@@ -10378,36 +9315,31 @@ static void smb2_shutdown(struct platform_device *pdev)
 	/* force enable APSD */
 	smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG,
 				 AUTO_SRC_DETECT_BIT, AUTO_SRC_DETECT_BIT);
-				 				 
-#ifdef VENDOR_EDIT//Fanhong.Kong@PSW.BSP.CHG,add 2017/12/02 for shipmode  stm6620				 
+
 //ship_mode:
- 	if(g_oppo_chip->enable_shipmode) {
-		msleep(1000);	
+	if (g_oppo_chip->enable_shipmode) {
+		msleep(1000);
 		smbchg_enter_shipmode(g_oppo_chip);
 	}
-#endif /* VENDOR_EDIT */					 
 }
 
 static const struct of_device_id match_table[] = {
-	{ .compatible = "qcom,qpnp-smb2", },
+	{ .compatible = "oppo,pm660-smb2", },
 	{ },
 };
 
 static struct platform_driver smb2_driver = {
 	.driver		= {
-		.name		= "qcom,qpnp-smb2",
-		.owner		= THIS_MODULE,
+		.name		= "oppo,pm660-smb2",
+		.suppress_bind_attrs = true,
 		.of_match_table	= match_table,
-#ifdef VENDOR_EDIT
 /* Jianchao.Shi@BSP.CHG.Basic, 2017/01/25, sjc Add for charging */
 		.pm		= &smb2_pm_ops,
-#endif
 	},
 	.probe		= smb2_probe,
-	.remove		= smb2_remove,
 	.shutdown	= smb2_shutdown,
 };
 module_platform_driver(smb2_driver);
 
-MODULE_DESCRIPTION("QPNP SMB2 Charger Driver");
+MODULE_DESCRIPTION("OPPO PM660 SMB2 charger");
 MODULE_LICENSE("GPL v2");
