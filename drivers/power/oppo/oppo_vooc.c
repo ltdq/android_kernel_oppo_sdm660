@@ -73,6 +73,18 @@ static void oppo_vooc_watchdog_work(struct work_struct *work)
 {
         struct oppo_vooc_chip *chip = container_of(to_delayed_work(work), struct oppo_vooc_chip, watchdog_work);
 
+	/*
+	 * A silent DCP is still charging normally. Leave it on USB for one
+	 * watchdog interval before the charger policy retries discovery.
+	 */
+	if (READ_ONCE(chip->handshake_pending) && !chip->btb_temp_over) {
+		WRITE_ONCE(chip->retry_after,
+			   jiffies + msecs_to_jiffies(VOOC_WATCHDOG_MS));
+		chip->fastchg_allow = false;
+		chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
+		return;
+	}
+
         chg_err("watchdog bark: cannot receive mcu data\n");
         chip->allow_reading = true;
         chip->fastchg_started = false;
@@ -84,7 +96,6 @@ static void oppo_vooc_watchdog_work(struct work_struct *work)
         chip->fastchg_allow = false;
         chip->btb_temp_over = false;
 
-        oppo_chg_set_chargerid_switch_val(0);
         oppo_chg_clear_chargerid_info();
         chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
         oppo_chg_set_charger_type_unknown();
@@ -127,7 +138,6 @@ static void adapter_update_work_func(struct work_struct *work)
         }
         msleep(20);
         chip->vops->eint_regist(chip);
-        oppo_chg_set_chargerid_switch_val(0);
         chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
         chip->vops->reset_mcu(chip);
         if (update_result) {
@@ -171,6 +181,13 @@ static void oppo_vooc_check_adapter_out(struct oppo_vooc_chip *chip)
                                 round_jiffies_relative(msecs_to_jiffies(3000)));
 }
 
+static void oppo_vooc_end_session(struct oppo_vooc_chip *chip)
+{
+	/* A new discovery can arm its watchdog as soon as USB is restored. */
+	cancel_delayed_work_sync(&chip->watchdog_work);
+	chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
+}
+
 static void oppo_vooc_fastchg_func(struct work_struct *work)
 {
         struct delayed_work *dwork = to_delayed_work(work);
@@ -209,8 +226,7 @@ static void oppo_vooc_fastchg_func(struct work_struct *work)
                                 /*chip->adapter_update_report = chip->adapter_update_real;*/
                                 chip->btb_temp_over = false;
 				                oppo_gauge_clear_i2c_error();
-                                oppo_chg_set_chargerid_switch_val(0);
-                                chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
+                                oppo_vooc_end_session(chip);
                                 data_err = true;
                                 if (chip->fastchg_dummy_started) {
                                         chg_vol = oppo_chg_get_charger_voltage();
@@ -229,6 +245,10 @@ static void oppo_vooc_fastchg_func(struct work_struct *work)
 
         pr_debug(" recv data:0x%x, fw_version = 0x%x\n", data, chip->fw_data_version);
 
+        /* A timeout already restoring USB must finish before we accept a reply. */
+        if (data == VOOC_NOTIFY_FAST_PRESENT)
+                cancel_delayed_work_sync(&chip->watchdog_work);
+
         /* Both real and dummy handshakes start on the MCU's D+/D- path. */
         if (data == VOOC_NOTIFY_FAST_PRESENT || data == VOOC_NOTIFY_ALLOW_READING_IIC) {
                 if (oppo_chg_get_chg_type() != POWER_SUPPLY_TYPE_USB_DCP ||
@@ -240,6 +260,7 @@ static void oppo_vooc_fastchg_func(struct work_struct *work)
         }
 
         if (data == VOOC_NOTIFY_FAST_PRESENT) {
+                WRITE_ONCE(chip->handshake_pending, false);
                 oppo_vooc_set_awake(chip, true);
 		        oppo_gauge_clear_i2c_error();
                 chip->need_to_up = 0;
@@ -267,10 +288,9 @@ static void oppo_vooc_fastchg_func(struct work_struct *work)
                         chip->fastchg_to_warm = false;
                         chip->fastchg_ing = false;
                         chip->btb_temp_over = false;
-                        oppo_chg_set_chargerid_switch_val(0);
                         chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
                 }
-                mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(25000));
+                mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(VOOC_WATCHDOG_MS));
                 if (!isnot_power_on) {
                         isnot_power_on = true;
                         ret_info = 0x1;
@@ -297,9 +317,7 @@ static void oppo_vooc_fastchg_func(struct work_struct *work)
                         oppo_chg_clear_chargerid_info();
                 }
                 pr_debug("fastchg stop unexpectly, switch off fastchg\n");
-                oppo_chg_set_chargerid_switch_val(0);
-                chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
-                cancel_delayed_work_sync(&chip->watchdog_work);
+                oppo_vooc_end_session(chip);
                 ret_info = 0x2;
         } else if (data == VOOC_NOTIFY_ALLOW_READING_IIC) {
 		chip->fastchg_ing = true;
@@ -331,36 +349,27 @@ static void oppo_vooc_fastchg_func(struct work_struct *work)
 		chip->allow_reading = false;
 		pr_debug(" volt:%d,temp:%d,soc:%d,current_now:%d,rm:%d, i2c_err:%d\n",
 			volt, temp, soc, current_now, remain_cap, oppo_gauge_i2c_error());
-		mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(25000));
+		mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(VOOC_WATCHDOG_MS));
 		ret_info = 0x2;
         } else if (data == VOOC_NOTIFY_NORMAL_TEMP_FULL) {
                 pr_debug("VOOC_NOTIFY_NORMAL_TEMP_FULL\r\n");
-                oppo_chg_set_chargerid_switch_val(0);
-                chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
-                cancel_delayed_work_sync(&chip->watchdog_work);
+                oppo_vooc_end_session(chip);
                 ret_info = 0x2;
         } else if (data == VOOC_NOTIFY_LOW_TEMP_FULL) {
                 pr_debug(" fastchg low temp full, switch NORMAL_CHARGER_MODE\n");
-                oppo_chg_set_chargerid_switch_val(0);
-                chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
-                cancel_delayed_work_sync(&chip->watchdog_work);
+                oppo_vooc_end_session(chip);
                 ret_info = 0x2;
         } else if (data == VOOC_NOTIFY_BAD_CONNECTED) {
                 pr_debug(" fastchg bad connected, switch NORMAL_CHARGER_MODE\n");
                 /*usb bad connected, stop fastchg*/
                 chip->btb_temp_over = false;        /*to switch to normal mode*/
-                oppo_chg_set_chargerid_switch_val(0);
-                chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
-
-                cancel_delayed_work_sync(&chip->watchdog_work);
+                oppo_vooc_end_session(chip);
                 ret_info = 0x2;
                 dev_warn_ratelimited(chip->dev, "VOOC connection fault\n");
         } else if (data == VOOC_NOTIFY_TEMP_OVER) {
                 /*fastchg temp over 45 or under 20*/
                 pr_debug(" fastchg temp > 45 or < 20, switch NORMAL_CHARGER_MODE\n");
-                oppo_chg_set_chargerid_switch_val(0);
-                chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
-                cancel_delayed_work_sync(&chip->watchdog_work);
+                oppo_vooc_end_session(chip);
                 ret_info = 0x2;
         } else if (data == VOOC_NOTIFY_BTB_TEMP_OVER) {
                 pr_debug("  btb_temp_over\n");
@@ -371,7 +380,7 @@ static void oppo_vooc_fastchg_func(struct work_struct *work)
                 chip->fastchg_to_normal = false;
                 chip->fastchg_to_warm = false;
                 adapter_fw_ver_info = false;
-                mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(25000));
+                mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(VOOC_WATCHDOG_MS));
                 ret_info = 0x2;
                 dev_warn_ratelimited(chip->dev, "VOOC connector temperature too high\n");
         } else if (data == VOOC_NOTIFY_FIRMWARE_UPDATE) {
@@ -398,17 +407,16 @@ static void oppo_vooc_fastchg_func(struct work_struct *work)
                 chip->adapter_update_real = ADAPTER_FW_UPDATE_NONE;
                 chip->adapter_update_report = chip->adapter_update_real;
                 adapter_fw_ver_info = false;
-                mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(25000));
+                mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(VOOC_WATCHDOG_MS));
         } else if (data == VOOC_NOTIFY_ADAPTER_FW_UPDATE) {
                 oppo_vooc_set_awake(chip, true);
                 ret_info = 0x02;
                 chip->adapter_update_real = ADAPTER_FW_NEED_UPDATE;
                 chip->adapter_update_report = chip->adapter_update_real;
-                mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(25000));
+                mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(VOOC_WATCHDOG_MS));
         } else {
-                oppo_chg_set_chargerid_switch_val(0);
                 oppo_chg_clear_chargerid_info();
-                chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
+                oppo_vooc_end_session(chip);
                 chip->vops->reset_mcu(chip);
                 msleep(100);        /*avoid i2c conflict*/
                 chip->allow_reading = true;
@@ -468,7 +476,7 @@ out:
                 phone_mcu_updated = !chip->vops->fw_update(chip);
                 if (!phone_mcu_updated)
                         goto reject_frame;
-		mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(25000));
+		mod_delayed_work(system_wq, &chip->watchdog_work, msecs_to_jiffies(VOOC_WATCHDOG_MS));
         }
 
         if ((data == VOOC_NOTIFY_FAST_ABSENT || (data_err && !phone_mcu_updated) || data == VOOC_NOTIFY_BTB_TEMP_OVER)
@@ -521,7 +529,6 @@ reject_frame:
         fw_ver_info = false;
         adapter_fw_ver_info = false;
         chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
-        oppo_chg_set_chargerid_switch_val(0);
         oppo_vooc_set_awake(chip, false);
         chip->vops->eint_regist(chip);
         oppo_chg_set_charger_type_unknown();
@@ -572,6 +579,7 @@ int oppo_vooc_init(struct oppo_vooc_chip *chip)
         chip->mcu_update_ing = false;
         chip->mcu_boot_by_gpio = false;
         chip->dpdm_switch_mode = NORMAL_CHARGER_MODE;
+        chip->retry_after = jiffies;
         /*chip->batt_psy = power_supply_get_by_name("battery");*/
 
         INIT_DELAYED_WORK(&chip->watchdog_work, oppo_vooc_watchdog_work);

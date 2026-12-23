@@ -67,7 +67,6 @@ static int oppo_tbatt_power_off_task_init(struct oppo_chg_chip *chip);
 static void oppo_chg_protection_check(struct oppo_chg_chip *chip);
 static void oppo_chg_get_battery_data(struct oppo_chg_chip *chip);
 static void oppo_chg_check_tbatt_status(struct oppo_chg_chip *chip);
-static void oppo_chg_get_chargerid_voltage(struct oppo_chg_chip *chip);
 static void oppo_chg_set_input_current_limit(struct oppo_chg_chip *chip);
 static void oppo_chg_battery_update_status(struct oppo_chg_chip *chip);
 /* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
@@ -2581,55 +2580,6 @@ static void oppo_chg_battery_update_status(struct oppo_chg_chip *chip)
         battery_update(chip);
 }
 
-static void oppo_chg_get_chargerid_voltage(struct oppo_chg_chip *chip)
-{
-        if (chip->chg_ops->set_chargerid_switch_val == NULL
-                || chip->chg_ops->get_chargerid_switch_val == NULL
-                || chip->chg_ops->get_chargerid_volt == NULL) {
-                return;
-        } else if (chip->charger_type != POWER_SUPPLY_TYPE_USB_DCP) {
-                return;
-        }
-
-        if (oppo_vooc_get_vooc_switch_val() == 1) {
-                if (chip->chargerid_volt_got == false) {
-                        chip->chg_ops->set_chargerid_switch_val(chip, 1);
-                        usleep_range(20000, 22000);
-                        chip->chargerid_volt = chip->chg_ops->get_chargerid_volt(chip);
-                        chip->chargerid_volt_got = true;
-                } else {
-                        if (chip->chg_ops->get_chargerid_switch_val(chip) == 0) {
-                                chip->chg_ops->set_chargerid_switch_val(chip, 1);
-                        } else {
-                                /* do nothing*/
-                        }
-                }
-        } else if (oppo_vooc_get_vooc_switch_val() == 0) {
-                if (chip->chargerid_volt_got == false) {
-                        chip->chg_ops->set_chargerid_switch_val(chip, 1);
-                        usleep_range(20000, 22000);
-                        chip->chargerid_volt = chip->chg_ops->get_chargerid_volt(chip);
-                        chip->chargerid_volt_got = true;
-                        if (chip->vooc_project == false) {
-                                chip->chg_ops->set_chargerid_switch_val(chip, 0);
-                        }
-                } else {
-                        if (chip->chg_ops->get_chargerid_switch_val(chip) == 1) {
-                                chip->chg_ops->set_chargerid_switch_val(chip, 0);
-                        } else {
-                                /* do nothing*/
-                        }
-                }
-        } else {
-                pr_debug("do nothing\n");
-        }
-}
-
-static void oppo_chg_chargerid_switch_check(struct oppo_chg_chip *chip)
-{
-        return oppo_chg_get_chargerid_voltage(chip);
-}
-
 #define RESET_MCU_DELAY_15S                        3
 static void oppo_chg_fast_switch_check(struct oppo_chg_chip *chip)
 {
@@ -2648,7 +2598,8 @@ static void oppo_chg_fast_switch_check(struct oppo_chg_chip *chip)
                 if (oppo_vooc_get_fastchg_started() == false) {
                         oppo_vooc_switch_fast_chg();
                 }
-                if (!oppo_vooc_get_fastchg_started() && !oppo_vooc_get_fastchg_dummy_started()) {
+                if (oppo_vooc_get_vooc_switch_val() == 1 &&
+                    !oppo_vooc_get_fastchg_started() && !oppo_vooc_get_fastchg_dummy_started()) {
                         reset_mcu_delay++;
                         if (reset_mcu_delay == RESET_MCU_DELAY_15S) {
                                 pr_debug("  reset mcu again\n");
@@ -2989,9 +2940,7 @@ static void oppo_chg_update_work(struct work_struct *work)
                 oppo_chg_protection_check(chip);
                 oppo_chg_battery_notify_check(chip);
                 oppo_chg_check_status_full(chip);
-                oppo_chg_get_chargerid_voltage(chip);
                 oppo_chg_fast_switch_check(chip);
-                oppo_chg_chargerid_switch_check(chip);
         }
         oppo_chg_ibatt_check_and_set(chip);
 
@@ -3201,11 +3150,25 @@ int oppo_chg_get_charger_voltage(void)
         }
 }
 
-void oppo_chg_set_chargerid_switch_val(int value)
+/* The VOOC mux owner selects the charger ID circuit before taking D+/D-. */
+int oppo_chg_select_chargerid(bool enable)
 {
-        if (g_charger_chip && g_charger_chip->chg_ops->set_chargerid_switch_val) {
-                g_charger_chip->chg_ops->set_chargerid_switch_val(g_charger_chip, value);
-        }
+	struct oppo_chg_chip *chip = g_charger_chip;
+
+	if (!chip)
+		return enable ? -ENODEV : 0;
+
+	chip->chg_ops->set_chargerid_switch_val(chip, enable);
+	if (chip->chg_ops->get_chargerid_switch_val(chip) != enable)
+		return -EIO;
+	if (!enable || chip->chargerid_volt_got)
+		return 0;
+
+	/* The R11 driver reports the voltage but does not gate VOOC on it. */
+	usleep_range(20000, 22000);
+	chip->chargerid_volt = chip->chg_ops->get_chargerid_volt(chip);
+	chip->chargerid_volt_got = true;
+	return 0;
 }
 
 void oppo_chg_clear_chargerid_info(void)

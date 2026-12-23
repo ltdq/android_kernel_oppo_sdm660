@@ -6511,7 +6511,6 @@ static int smb2_batt_set_prop(struct power_supply *psy,
 				oppo->mmi_chg = 0;
 				oppo_chg_turn_off_charging(oppo);
 				if (oppo_vooc_get_fastchg_started() == true) {
-					oppo_chg_set_chargerid_switch_val(0);
 					oppo_vooc_switch_mode(NORMAL_CHARGER_MODE);
 					oppo->mmi_fastchg = 0;
 				}
@@ -8318,7 +8317,7 @@ static int smbchg_get_chargerid_volt(struct oppo_chg_chip *chip)
 
 	rc = iio_read_channel_processed(chip->pmic_spmi.charger_id, &voltage_uv);
 	if (rc < 0) {
-		dev_err(chip->dev, "Couldn't read charger ID voltage: %d\n", rc);
+		dev_err_ratelimited(chip->dev, "Couldn't read charger ID voltage: %d\n", rc);
 		return 0;
 	}
 
@@ -8354,61 +8353,23 @@ static int smbchg_chargerid_switch_gpio_init(struct oppo_chg_chip *chip)
 		return -EINVAL;
 	}
 
-	if (chip->normalchg_gpio.chargerid_switch_gpio > 0) {
-		gpio_direction_output(chip->normalchg_gpio.chargerid_switch_gpio, 0);
-	}
-	pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.chargerid_switch_default);
-
-	return 0;
+	if (gpio_direction_output(chip->normalchg_gpio.chargerid_switch_gpio, 0))
+		return -EIO;
+	return pinctrl_select_state(chip->normalchg_gpio.pinctrl,
+				    chip->normalchg_gpio.chargerid_switch_default);
 }
 
 static void smbchg_set_chargerid_switch_val(struct oppo_chg_chip *chip, int value)
 {
-	if (chip->normalchg_gpio.chargerid_switch_gpio <= 0) {
-		chg_err("chargerid_switch_gpio not exist, return\n");
+	if (value && (oppo_vooc_get_adapter_update_real_status() == ADAPTER_FW_NEED_UPDATE ||
+		      oppo_vooc_get_btb_temp_over()))
 		return;
-	}
 
-	if (IS_ERR_OR_NULL(chip->normalchg_gpio.pinctrl)
-		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_active)
-		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_sleep)
-		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_default)) {
-		chg_err("pinctrl null, return\n");
-		return;
-	}
-
-	if (oppo_vooc_get_adapter_update_real_status() == ADAPTER_FW_NEED_UPDATE
-		|| oppo_vooc_get_btb_temp_over() == true) {
-		chg_err("adapter update or btb_temp_over, return\n");
-		return;
-	}
-	if (value) {
-		gpio_direction_output(chip->normalchg_gpio.chargerid_switch_gpio, 1);
-		pinctrl_select_state(chip->normalchg_gpio.pinctrl,
-				chip->normalchg_gpio.chargerid_switch_default);
-	} else {
-		gpio_direction_output(chip->normalchg_gpio.chargerid_switch_gpio, 0);
-		pinctrl_select_state(chip->normalchg_gpio.pinctrl,
-				chip->normalchg_gpio.chargerid_switch_default);
-	}
-	chg_err("set value:%d, gpio_val:%d\n",
-		value, gpio_get_value(chip->normalchg_gpio.chargerid_switch_gpio));
+	gpio_set_value(chip->normalchg_gpio.chargerid_switch_gpio, value);
 }
 
 static int smbchg_get_chargerid_switch_val(struct oppo_chg_chip *chip)
 {
-	if (chip->normalchg_gpio.chargerid_switch_gpio <= 0) {
-		chg_err("chargerid_switch_gpio not exist, return\n");
-		return -1;
-	}
-
-	if (IS_ERR_OR_NULL(chip->normalchg_gpio.pinctrl)
-		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_active)
-		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_sleep)) {
-		chg_err("pinctrl null, return\n");
-		return -1;
-	}
-
 	return gpio_get_value(chip->normalchg_gpio.chargerid_switch_gpio);
 }
 

@@ -486,7 +486,7 @@ bool oppo_chg_get_rechging_status(void);
 bool oppo_chg_check_chip_is_null(void);
 void oppo_chg_set_charger_type_unknown(void);
 int oppo_chg_get_charger_voltage(void);
-void oppo_chg_set_chargerid_switch_val(int value);
+int oppo_chg_select_chargerid(bool enable);
 void oppo_chg_turn_on_charging(struct oppo_chg_chip *chip);
 
 void oppo_chg_clear_chargerid_info(void);

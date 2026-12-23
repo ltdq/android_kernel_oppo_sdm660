@@ -21,6 +21,9 @@
 #include <linux/slab.h>
 #include <soc/oppo/device_info.h>
 #include <soc/oppo/oppo_project.h>
+
+#define VOOC_WATCHDOG_MS 25000
+
 enum {
         VOOC_CHARGER_MODE,
         HEADPHONE_MODE,
@@ -73,6 +76,8 @@ struct oppo_vooc_chip {
         int                pcb_version;
         bool               allow_reading;
         bool               fastchg_started;
+        bool               handshake_pending;
+        unsigned long      retry_after;
         bool               fastchg_ing;
         bool               fastchg_allow;
         bool               fastchg_to_normal;

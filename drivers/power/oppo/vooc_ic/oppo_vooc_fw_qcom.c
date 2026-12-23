@@ -280,7 +280,8 @@ void switch_fast_chg(struct oppo_vooc_chip *chip)
 		return;
 	}
 
-	if (!is_allow_fast_chg_dummy(chip))
+	if (time_before(jiffies, READ_ONCE(chip->retry_after)) ||
+	    !is_allow_fast_chg_dummy(chip))
 		return;
 	if (!oppo_vooc_get_fastchg_allow() && oppo_vooc_get_fastchg_to_warm())
 		return;
@@ -339,11 +340,25 @@ void opchg_reply_mcu_data(struct oppo_vooc_chip *chip, int ret_info,
 	}
 }
 
+static int opchg_set_usb_mux(struct vooc_gpio_control *gpio, bool fast)
+{
+	int rc;
+
+	rc = pinctrl_select_state(
+		gpio->pinctrl, fast ? gpio->gpio_switch1_act_switch2_act :
+				      gpio->gpio_switch1_sleep_switch2_sleep);
+	if (!rc)
+		rc = gpio_direction_output(gpio->switch1_gpio, fast);
+	if (!rc && gpio_get_value(gpio->switch1_gpio) != fast)
+		rc = -EIO;
+	return rc;
+}
+
 int opchg_set_switch_mode(struct oppo_vooc_chip *chip, int mode)
 {
 	struct vooc_gpio_control *gpio = &chip->vooc_gpio;
 	bool fast = mode == VOOC_CHARGER_MODE;
-	int rc = 0;
+	int rc = 0, id_rc, mux_rc;
 
 	if (!fast && mode != NORMAL_CHARGER_MODE)
 		return -EINVAL;
@@ -358,28 +373,41 @@ int opchg_set_switch_mode(struct oppo_vooc_chip *chip, int mode)
 		rc = oppo_smb2_set_vooc_sink(true);
 		if (rc)
 			goto out;
+
+		rc = oppo_chg_select_chargerid(true);
+		if (!rc)
+			rc = opchg_set_usb_mux(gpio, true);
+		if (!rc) {
+			WRITE_ONCE(chip->handshake_pending, true);
+			WRITE_ONCE(chip->dpdm_switch_mode, VOOC_CHARGER_MODE);
+			mod_delayed_work(system_wq, &chip->watchdog_work,
+					 msecs_to_jiffies(VOOC_WATCHDOG_MS));
+			goto out;
+		}
+		dev_err_ratelimited(chip->dev, "Cannot select VOOC: %d\n", rc);
 	}
 
-	rc = pinctrl_select_state(
-		gpio->pinctrl, fast ? gpio->gpio_switch1_act_switch2_act :
-				      gpio->gpio_switch1_sleep_switch2_sleep);
-	if (!rc)
-		rc = gpio_direction_output(gpio->switch1_gpio, fast);
-	if (!rc && gpio_get_value(gpio->switch1_gpio) != fast)
-		rc = -EIO;
-	if (rc) {
+	/* R11 disconnects the charger ID circuit before restoring USB D+/D-. */
+	id_rc = oppo_chg_select_chargerid(false);
+	mux_rc = opchg_set_usb_mux(gpio, false);
+	if (mux_rc && !gpio_direction_output(gpio->switch1_gpio, 0) &&
+	    !gpio_get_value(gpio->switch1_gpio))
+		mux_rc = 0;
+
+	/* Keep VBUS sourcing blocked until both switches read back low. */
+	if (id_rc || mux_rc) {
 		dev_err_ratelimited(chip->dev,
-				    "Cannot switch USB mux to mode %d: %d\n",
-				    mode, rc);
-		/* Keep VBUS sourcing blocked until normal routing is verified. */
-		if (gpio_direction_output(gpio->switch1_gpio, 0) ||
-		    gpio_get_value(gpio->switch1_gpio))
-			goto out;
-		mode = NORMAL_CHARGER_MODE;
+				    "Cannot restore USB: ID %d, mux %d\n",
+				    id_rc, mux_rc);
+		rc = id_rc ? id_rc : mux_rc;
+		goto out;
 	}
-	WRITE_ONCE(chip->dpdm_switch_mode, mode);
-	if (mode == NORMAL_CHARGER_MODE)
-		oppo_smb2_set_vooc_sink(false);
+	WRITE_ONCE(chip->dpdm_switch_mode, NORMAL_CHARGER_MODE);
+	if (READ_ONCE(chip->handshake_pending)) {
+		WRITE_ONCE(chip->handshake_pending, false);
+		cancel_delayed_work(&chip->watchdog_work);
+	}
+	oppo_smb2_set_vooc_sink(false);
 out:
 	mutex_unlock(&chip->pinctrl_mutex);
 	return rc;
@@ -396,6 +424,7 @@ void reset_fastchg_after_usbout(struct oppo_vooc_chip *chip)
 		chg_debug(" switch off fastchg\n");
 		opchg_set_switch_mode(chip, NORMAL_CHARGER_MODE);
 	}
+	WRITE_ONCE(chip->retry_after, jiffies);
 	oppo_vooc_set_fastchg_to_normal_false();
 	oppo_vooc_set_fastchg_to_warm_false();
 	oppo_vooc_set_fastchg_low_temp_full_false();
