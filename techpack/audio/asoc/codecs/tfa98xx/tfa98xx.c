@@ -79,7 +79,7 @@ static struct tfa98xx *tfa98xx_devices[4] = {NULL, NULL, NULL, NULL};
 static int tfa98xx_registered_handles = 0;
 static int tfa98xx_vsteps[4]={0,0,0,0};
 static int tfa98xx_profile = 0; /* store profile */
-static int tfa98xx_prof_vsteps[10] = {0}; /* store vstep per profile (single device) */
+static int tfa98xx_prof_vsteps[TFACONT_MAXPROFS];
 static int tfa98xx_mixer_profiles = 0; /* number of user selectable profiles */
 static int tfa98xx_mixer_profile = 0; /* current mixer profile */
 
@@ -1375,16 +1375,13 @@ static int tfa98xx_set_profile(struct snd_kcontrol *kcontrol,
 static struct snd_kcontrol_new *tfa98xx_controls;
 
 /* copies the profile basename (i.e. part until .) into buf */
-static void get_profile_basename(char* buf, char* profile)
+static void get_profile_basename(char *buf, const char *profile)
 {
-    int cp_len = 0, idx = 0;
-    char *pch;
+    /* R11 containers also use names without a dot, e.g. MUSIC_48000. */
+    size_t len = min_t(size_t, strcspn(profile, "."), MAX_CONTROL_NAME - 1);
 
-    pch = strchr(profile, '.');
-    idx = pch - profile;
-    cp_len = (pch != NULL) ? idx : (int) strlen(profile);
-    memcpy(buf, profile, cp_len);
-    buf[cp_len] = 0;
+    memcpy(buf, profile, len);
+    buf[len] = '\0';
 }
 
 /* return the profile name accociated with id from the profile list */
@@ -1590,7 +1587,7 @@ static int tfa98xx_create_controls(struct tfa98xx *tfa98xx)
                 tfa98xx_controls[mix_index].info = tfa98xx_info_vstep;
                 tfa98xx_controls[mix_index].get = tfa98xx_get_vstep;
                 tfa98xx_controls[mix_index].put = tfa98xx_set_vstep;
-                tfa98xx_controls[mix_index].private_value = prof; /* save profile index */
+                tfa98xx_controls[mix_index].private_value = bprofile->item_id;
                 mix_index++;
             }
         }
@@ -2824,6 +2821,22 @@ static void tfa98xx_remove(struct snd_soc_component *component)
 
     tfa98xx_unregister_dsp(tfa98xx);
     tfa98xx->component = NULL;
+    tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_NONE;
+    tfa98xx->dsp_init = TFA98XX_DSP_INIT_STOPPED;
+    tfa98xx->pstream = 0;
+    tfa98xx->cstream = 0;
+    if (!tfa98xx_registered_handles) {
+        /* ASoC may bind the same component again after a failed card probe. */
+        INIT_LIST_HEAD(&profile_list);
+        tfa98xx_mixer_profiles = 0;
+        tfa98xx_mixer_profile = 0;
+        tfa98xx_profile = 0;
+        memset(tfa98xx_vsteps, 0, sizeof(tfa98xx_vsteps));
+        memset(tfa98xx_prof_vsteps, 0, sizeof(tfa98xx_prof_vsteps));
+        tfa_deinit();
+        kfree(container);
+        container = NULL;
+    }
 }
 
 static const struct snd_soc_component_driver soc_component_dev_tfa98xx = {
