@@ -17,7 +17,6 @@
  *---------------------------------------------------------------------------*/
 &mdss_mdp {
         dsi_oppo16103jdi_r63452_1080p_cmd: qcom,mdss_dsi_oppo16103jdi_r63452_1080p_cmd {
-                qcom,cont-splash-enabled;
                 qcom,mdss-dsi-panel-name = "oppo16103jdi r63452 1080p cmd mode dsi panel";
                 qcom,mdss-dsi-panel-manufacture = "JDI";
                 qcom,mdss-dsi-panel-version = "R63452";
@@ -67,7 +66,6 @@
                 qcom,mdss-dsi-off-command-state = "dsi_hs_mode";
                 qcom,mdss-dsi-h-sync-pulse = <1>;
                 qcom,mdss-dsi-traffic-mode = "burst_mode";
-                qcom,mdss-dsi-lane-map = "lane_map_0123";
                 qcom,mdss-dsi-bllp-eof-power-mode;
                 qcom,mdss-dsi-bllp-power-mode;
                 qcom,mdss-dsi-lane-0-state;
@@ -76,8 +74,6 @@
                 qcom,mdss-dsi-lane-3-state;
                 qcom,mdss-dsi-panel-timings = [E6 38 26 00 68 6C 2A 3C 2C 03 04 00];
                 qcom,mdss-dsi-te-pin-select = <1>;
-                qcom,mdss-dsi-te-v-sync-rd-ptr-irq-line = <0x2c>;
-                qcom,mdss-dsi-te-v-sync-continue-lines = <0x3c>;
                 qcom,mdss-dsi-te-dcs-command = <1>;
                 //YongPeng.Yi@MultiMedia.Display.LCD.Stability, 2017/03/20,
                 //add for TE check enable
@@ -87,7 +83,7 @@
                 qcom,mdss-dsi-t-clk-pre = <0x2B>;
                 qcom,mdss-dsi-bl-min-level = <1>;
                 qcom,mdss-dsi-bl-max-level = <2047>;
-                qcom,mdss-brightness-max-level = <2047>;
+		qcom,mdss-brightness-max-level = <255>;
                 qcom,mdss-dsi-dma-trigger = "trigger_sw";
                 qcom,mdss-dsi-mdp-trigger = "trigger_sw";
                 qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_wled";
@@ -108,17 +104,5 @@
                 qcom,mdss-dsi-panel-status-value = <0x38>;
                 qcom,mdss-pan-physical-width-dimension = <74>;
                 qcom,mdss-pan-physical-height-dimension = <132>;
-                qcom,mdss-dsi-cabc-off-command = [15 01 00 00 00 00 02 53 2C
-                                                15 01 00 00 00 00 02 55 00
-                                                 05 01 00 00 10 00 02 29 00];
-                qcom,mdss-dsi-cabc-ui-command = [15 01 00 00 00 00 02 53 2C
-                                                 15 01 00 00 00 00 02 55 01
-                                                 05 01 00 00 10 00 02 29 00];
-                qcom,mdss-dsi-cabc-still-image-command = [15 01 00 00 00 00 02 53 2C
-                                                        15 01 00 00 00 00 02 55 02
-                                                        05 01 00 00 10 00 02 29 00];
-                qcom,mdss-dsi-cabc-video-command = [15 01 00 00 00 00 02 53 2C
-                                                15 01 00 00 00 00 02 55 02
-                                                05 01 00 00 10 00 02 29 00];
         };
 };

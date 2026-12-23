@@ -17,12 +17,9 @@
  *---------------------------------------------------------------------------*/
 &mdss_mdp {
         dsi_oppo17021samsung_sofeg01_s_1080p_cmd: qcom,mdss_dsi_oppo17021samsung_sofeg01_s_1080p_cmd {
-        qcom,cont-splash-enabled;
         qcom,mdss-dsi-panel-name = "oppo17021samsung sofeg01_s 1080p cmd mode dsi panel";
         qcom,mdss-dsi-panel-manufacture = "samsung1024";
         qcom,mdss-dsi-panel-version = "SOFEG01_S";
-        qcom,mdss-dsi-backlight-version = "SAMSUNG1024";
-        qcom,mdss-dsi-backlight-manufacture = "SAMSUNG1024";
         qcom,mdss-dsi-panel-controller = <&mdss_dsi0>;
         qcom,mdss-dsi-panel-type = "dsi_cmd_mode";
         qcom,mdss-dsi-panel-destination = "display_1";
@@ -74,66 +71,10 @@
                     05 01 00 00 78 00 02 29 00];
         qcom,mdss-dsi-off-command = [05 01 00 00 28 00 02 28 00
                     05 01 00 00 78 00 02 10 00];
-        qcom,mdss-dsi-lbr-command = [
-                    39 01 00 00 01 00 03 F0 5A 5A
-                    39 01 00 00 01 00 02 B0 02
-                    39 01 00 00 01 00 02 C3 80
-                    39 01 00 00 01 00 02 B0 04
-                    39 01 00 00 01 00 02 C3 3F
-                    39 01 00 00 01 00 03 F0 A5 A5];
-        qcom,mdss-dsi-hbm-command = [
-                    39 01 00 00 01 00 03 F0 5A 5A
-                    39 01 00 00 01 00 02 53 20
-                    39 01 00 00 01 00 03 F0 A5 A5];
-        //LiPing@Swdp.MultiMedia.Display, 2017/03/14,
-        //add seed display parameters from yxq
-        qcom,mdss-dsi-seed-closed-command = [
-                    39 01 00 00 01 00 03 F0 5A 5A
-                    39 01 00 00 01 00 02 BC 01
-                    39 01 00 00 01 00 02 B0 01
-                    39 01 00 00 01 00 02 BC 12
-                    39 01 00 00 01 00 02 B0 2C
-                    39 01 00 00 01 00 16 BC B4 03 05 05 FF 02 00 00 FF 00 FF FF F0 00 F0 E0 CE 0F FF FA FF
-                    39 01 00 00 01 00 02 B0 42 /* LBR/Skin Enable */
-                    39 01 00 00 01 00 02 BC 03 /* LBR/Skin Enable */
-                    //39 01 00 00 01 00 02 B0 49 /* LBR Level */
-                    //39 01 00 00 01 00 02 BC FF /* lBR Level */
-                    39 01 00 00 01 00 02 B0 4B
-                    39 01 00 00 01 00 02 BC 49
-                    39 01 00 00 01 00 03 F0 A5 A5];
-        qcom,mdss-dsi-seed-ui-command = [
-                    39 01 00 00 01 00 03 F0 5A 5A
-                    39 01 00 00 01 00 02 BC 01
-                    39 01 00 00 01 00 02 B0 01
-                    39 01 00 00 01 00 02 BC 12
-                    39 01 00 00 01 00 02 B0 2C
-                    39 01 00 00 01 00 16 BC B4 03 05 05 FF 02 00 00 FF 00 FF FF F0 00 F0 E0 CE 0F FF FA FF
-                    39 01 00 00 01 00 02 B0 42 /* LBR/Skin Enable */
-                    39 01 00 00 01 00 02 BC 03 /* LBR/Skin Enable */
-                    //39 01 00 00 01 00 02 B0 49 /* LBR Level */
-                    //39 01 00 00 01 00 02 BC FF /* lBR Level */
-                    39 01 00 00 01 00 02 B0 4B
-                    39 01 00 00 01 00 02 BC 49
-                    39 01 00 00 01 00 03 F0 A5 A5];
-        qcom,mdss-dsi-seed-skin-command = [
-                    39 01 00 00 01 00 03 F0 5A 5A
-                    39 01 00 00 01 00 02 BC 01
-                    39 01 00 00 01 00 02 B0 01
-                    39 01 00 00 01 00 02 BC 12
-                    39 01 00 00 01 00 02 B0 2C
-                    39 01 00 00 01 00 16 BC B4 03 05 05 FF 02 00 00 FF 00 FF FF F0 00 F0 E0 CE 0F FF FA FF
-                    39 01 00 00 01 00 02 B0 42 /* LBR/Skin Enable */
-                    39 01 00 00 01 00 02 BC 03 /* LBR/Skin Enable */
-                    //39 01 00 00 01 00 02 B0 49 /* LBR Level */
-                    //39 01 00 00 01 00 02 BC FF /* lBR Level */
-                    39 01 00 00 01 00 02 B0 4B
-                    39 01 00 00 01 00 02 BC 49
-                    39 01 00 00 01 00 03 F0 A5 A5];
         qcom,mdss-dsi-on-command-state = "dsi_lp_mode";
         qcom,mdss-dsi-off-command-state = "dsi_hs_mode";
         qcom,mdss-dsi-h-sync-pulse = <1>;
         qcom,mdss-dsi-traffic-mode = "burst_mode";
-        qcom,mdss-dsi-lane-map = "lane_map_0123";
         qcom,mdss-dsi-bllp-eof-power-mode;
         qcom,mdss-dsi-bllp-power-mode;
         qcom,mdss-dsi-lane-0-state;
@@ -142,8 +83,6 @@
         qcom,mdss-dsi-lane-3-state;
         qcom,mdss-dsi-panel-timings = [f0 3d 3f 00 6a 8f 3f 3e 36 03 04 00];
         qcom,mdss-dsi-te-pin-select = <1>;
-        qcom,mdss-dsi-te-v-sync-rd-ptr-irq-line = <0x2c>;
-        qcom,mdss-dsi-te-v-sync-continue-lines = <0x3c>;
         qcom,mdss-dsi-te-dcs-command = <1>;
         qcom,mdss-dsi-te-check-enable;
         qcom,mdss-dsi-te-using-te-pin;
@@ -151,10 +90,11 @@
         qcom,mdss-dsi-t-clk-pre = <0x34>;
         qcom,mdss-dsi-bl-min-level = <1>;
         qcom,mdss-dsi-bl-max-level = <1023>;
-        qcom,mdss-brightness-max-level = <1023>;
+	qcom,mdss-brightness-max-level = <255>;
         qcom,mdss-dsi-dma-trigger = "trigger_sw";
         qcom,mdss-dsi-mdp-trigger = "trigger_sw";
         qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs";
+	qcom,mdss-dsi-bl-dcs-16bit;
         qcom,mdss-dsi-lp11-init;
         qcom,mdss-dsi-init-delay-us = <5000>;
         qcom,mdss-dsi-reset-sequence = <1 5>, <0 2>, <1 12>;
