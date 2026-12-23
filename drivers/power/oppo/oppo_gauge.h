@@ -58,6 +58,8 @@ struct oppo_gauge_operations {
  * Returns: 0 - success; -1/errno - failed
  ****************************************/
 void oppo_gauge_init(struct oppo_gauge_chip *chip);
+bool oppo_gauge_i2c_error(void);
+void oppo_gauge_clear_i2c_error(void);
 
 int oppo_gauge_get_batt_mvolts(void);
 int oppo_gauge_get_batt_temperature(void);
@@ -79,10 +81,4 @@ int oppo_gauge_get_prev_batt_temperature(void);
 int oppo_gauge_get_prev_batt_soc(void);
 int oppo_gauge_get_prev_batt_current(void);
 
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-extern int oppo_fuelgauged_init_flag;
-extern struct power_supply	*oppo_batt_psy;
-extern struct power_supply	*oppo_usb_psy;
-extern struct power_supply	*oppo_ac_psy;
-#endif /* CONFIG_OPPO_CHARGER_MTK6763 */
 #endif /* _OPPO_GAUGE_H */

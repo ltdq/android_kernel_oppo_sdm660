@@ -14,56 +14,6 @@
 * <version>           <date>                <author>                             <desc>
 * Revision 1.0        2015-06-22        Fanhong.Kong@ProDrv.CHG           Created for new architecture
 ************************************************************************************************************/
-#ifdef CONFIG_OPPO_CHARGER_MTK
-#include <linux/interrupt.h>
-#include <linux/i2c.h>
-#include <linux/slab.h>
-#include <linux/irq.h>
-#include <linux/miscdevice.h>
-#include <asm/uaccess.h>
-#include <linux/delay.h>
-#include <linux/input.h>
-#include <linux/workqueue.h>
-#include <linux/kobject.h>
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-#include <linux/earlysuspend.h>
-#endif
-#include <linux/platform_device.h>
-#include <asm/atomic.h>
-#include <asm/unaligned.h>
-
-#include <linux/xlog.h>
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-#include <mt-plat/mtk_gpio.h>
-#include <upmu_common.h>
-#include <linux/irqchip/mtk-eic.h>
-#include <linux/power_supply.h>
-
-#include <linux/wakelock.h>
-#include <linux/gpio.h>
-
-#include <mt-plat/battery_meter.h>
-#include <mt-plat/charging.h>
-#include <mt-plat/battery_common.h>
-#else
-#include <linux/earlysuspend.h>
-#include <mach/mt_typedefs.h>
-#include <mach/mt_gpio.h>
-#include <mach/mt_pm_ldo.h>
-#include <mach/eint.h>
-#include <cust_eint.h>
-#include <linux/power_supply.h>
-
-#include <linux/wakelock.h>
-#include <linux/gpio.h>
-
-#include <mach/battery_meter.h>
-#include <mach/charging.h>
-#include <mach/battery_common.h>
-#endif
-#include <soc/oppo/device_info.h>
-
-#else
 #include <linux/i2c.h>
 #include <linux/debugfs.h>
 #include <linux/gpio.h>
@@ -82,7 +32,6 @@
 #include <linux/regulator/machine.h>
 #include <soc/oppo/device_info.h>
 
-#endif
 #include "../oppo_charger.h"
 #include "../oppo_gauge.h"
 #include "../oppo_vooc.h"
@@ -91,107 +40,80 @@
 static struct i2c_client *new_client = NULL;
 static struct bms_bq27541 *bq27541_di = NULL;
 static DEFINE_MUTEX(bq27541_i2c_access);
+static bool gauge_i2c_error;
+
+bool oppo_gauge_i2c_error(void)
+{
+	return READ_ONCE(gauge_i2c_error);
+}
+
+void oppo_gauge_clear_i2c_error(void)
+{
+	WRITE_ONCE(gauge_i2c_error, false);
+}
 
 /**********************************************************
   *
   *   [I2C Function For Read/Write bq27541]
   *
   *********************************************************/
-int bq27541_read_i2c(int cmd, int *returnData)
+static int bq27541_read_i2c(int cmd, int *value)
 {
-        if (!new_client) {
-                pr_err(" new_client NULL, return\n");
-                return 0;
-        }
-        if (cmd == BQ27541_BQ27411_CMD_INVALID) {
-                return 0;
-        }
+	int ret;
 
-        mutex_lock(&bq27541_i2c_access);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        new_client->timing = 300;
-#endif
-#endif
-        *returnData = i2c_smbus_read_word_data(new_client, cmd);
+	if (!new_client)
+		return -ENODEV;
+	if (cmd == BQ27541_BQ27411_CMD_INVALID)
+		return -EOPNOTSUPP;
 
-        mutex_unlock(&bq27541_i2c_access);
-        /*pr_err(" cmd = 0x%x, returnData = 0x%x\r\n", cmd, *returnData) ;*/
-        if (*returnData < 0) {
-                return 1;
-        } else {
-                return 0;
-        }
+	mutex_lock(&bq27541_i2c_access);
+	ret = i2c_smbus_read_word_data(new_client, cmd);
+	mutex_unlock(&bq27541_i2c_access);
+	if (ret < 0) {
+		WRITE_ONCE(gauge_i2c_error, true);
+		return ret;
+	}
+	*value = ret;
+	return 0;
 }
 
-int bq27541_i2c_txsubcmd(int cmd, int writeData)
+static int bq27541_i2c_txsubcmd(int cmd, int value)
 {
-        if (!new_client) {
-                pr_err(" new_client NULL, return\n");
-                return 0;
-        }
-        if (cmd == BQ27541_BQ27411_CMD_INVALID) {
-                return 0;
-        }
+	int ret;
 
-        mutex_lock(&bq27541_i2c_access);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        new_client->timing = 300;
-#endif
-#endif
-        i2c_smbus_write_word_data(new_client, cmd, writeData);
-        mutex_unlock(&bq27541_i2c_access);
-        return 0;
+	if (!new_client)
+		return -ENODEV;
+	if (cmd == BQ27541_BQ27411_CMD_INVALID)
+		return -EOPNOTSUPP;
+
+	mutex_lock(&bq27541_i2c_access);
+	ret = i2c_smbus_write_word_data(new_client, cmd, value);
+	mutex_unlock(&bq27541_i2c_access);
+	return ret;
 }
 
-static int bq27541_read_i2c_onebyte(u8 cmd, u8 *returnData)
+static int bq27541_read_i2c_onebyte(u8 cmd, u8 *value)
 {
-        if (!new_client) {
-                pr_err(" new_client NULL, return\n");
-                return 0;
-        }
-        if (cmd == BQ27541_BQ27411_CMD_INVALID) {
-                return 0;
-        }
+	int ret;
 
-        mutex_lock(&bq27541_i2c_access);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        new_client->timing = 300;
-#endif
-#endif
-        *returnData = i2c_smbus_read_byte_data(new_client, cmd);
-
-        mutex_unlock(&bq27541_i2c_access);
-        /*pr_err(" cmd = 0x%x, returnData = 0x%x\r\n", cmd, *returnData) ; */
-        if (*returnData < 0) {
-                return 1;
-        } else {
-                return 0;
-        }
+	mutex_lock(&bq27541_i2c_access);
+	ret = i2c_smbus_read_byte_data(new_client, cmd);
+	mutex_unlock(&bq27541_i2c_access);
+	if (ret < 0)
+		return ret;
+	*value = ret;
+	return 0;
 }
 
-static int bq27541_i2c_txsubcmd_onebyte(u8 cmd, u8 writeData)
+static int bq27541_i2c_txsubcmd_onebyte(u8 cmd, u8 value)
 {
-        if (!new_client) {
-                pr_err(" new_client NULL, return\n");
-                return 0;
-        }
-        if (cmd == BQ27541_BQ27411_CMD_INVALID) {
-                return 0;
-        }
-        mutex_lock(&bq27541_i2c_access);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        new_client->timing = 300;
-#endif
-#endif
-        i2c_smbus_write_byte_data(new_client, cmd, writeData);
-        mutex_unlock(&bq27541_i2c_access);
-        return 0;
-}
+	int ret;
 
+	mutex_lock(&bq27541_i2c_access);
+	ret = i2c_smbus_write_byte_data(new_client, cmd, value);
+	mutex_unlock(&bq27541_i2c_access);
+	return ret;
+}
 
 /* OPPO 2013-08-24 wangjc Add begin for add adc interface. */
 static int bq27541_get_battery_cc(void)    /*  sjc20150105  */
@@ -208,7 +130,7 @@ static int bq27541_get_battery_cc(void)    /*  sjc20150105  */
         if (oppo_vooc_get_allow_reading() == true) {
                 ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_cc, &cc);
                 if (ret) {
-                        dev_err(bq27541_di->dev, "error reading cc.\n");
+                        dev_err_ratelimited(bq27541_di->dev, "error reading cc.\n");
                         return ret;
                 }
         } else {
@@ -237,7 +159,7 @@ static int bq27541_get_battery_fcc(void)        /*  sjc20150105  */
         if (oppo_vooc_get_allow_reading() == true) {
                 ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_fcc, &fcc);
                 if (ret) {
-                        dev_err(bq27541_di->dev, "error reading fcc.\n");
+                        dev_err_ratelimited(bq27541_di->dev, "error reading fcc.\n");
                         return ret;
                 }
         } else {
@@ -266,7 +188,7 @@ static int bq27541_get_battery_soh(void)        /*  sjc20150105  */
         if (oppo_vooc_get_allow_reading() == true) {
                 ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_soh, &soh);
                 if (ret) {
-                        dev_err(bq27541_di->dev, "error reading fcc.\n");
+                        dev_err_ratelimited(bq27541_di->dev, "error reading fcc.\n");
                         return ret;
                 }
         } else {
@@ -311,9 +233,9 @@ static int bq27541_soc_calibrate(int soc)
  * Or < 0 if something fails.
  */
 
-static void bq27541_cntl_cmd(int subcmd)
+static int bq27541_cntl_cmd(int subcmd)
 {
-        bq27541_i2c_txsubcmd(BQ27541_BQ27411_REG_CNTL, subcmd);
+        return bq27541_i2c_txsubcmd(BQ27541_BQ27411_REG_CNTL, subcmd);
 }
 
 static int bq27541_get_battery_mvolts(void)
@@ -331,7 +253,7 @@ static int bq27541_get_battery_mvolts(void)
         if (oppo_vooc_get_allow_reading() == true) {
                 ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_volt, &volt);
                 if (ret) {
-                        dev_err(bq27541_di->dev, "error reading voltage, ret:%d\n", ret);
+                        dev_err_ratelimited(bq27541_di->dev, "error reading voltage, ret:%d\n", ret);
                         return bq27541_di->batt_vol_pre;
                 }
         } else {
@@ -359,7 +281,7 @@ static int bq27541_get_battery_temperature(void)
                 ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_temp, &temp);
                 if (ret) {
                         count++;
-                        dev_err(bq27541_di->dev, "error reading temperature\n");
+                        dev_err_ratelimited(bq27541_di->dev, "error reading temperature\n");
                         if (count > 1) {
                                 count = 0;
 
@@ -391,7 +313,7 @@ static int bq27541_get_batt_remaining_capacity(void)
         if (oppo_vooc_get_allow_reading() == true) {
                 ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_rm, &cap);
                 if (ret) {
-                        dev_err(bq27541_di->dev, "error reading capacity.\n");
+                        dev_err_ratelimited(bq27541_di->dev, "error reading capacity.\n");
                         return ret;
                 }
                 bq27541_di->rm_pre = cap;
@@ -416,7 +338,7 @@ static int bq27541_get_battery_soc(void)
         if (oppo_vooc_get_allow_reading() == true) {
                 ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_soc, &soc);
                 if (ret) {
-                        dev_err(bq27541_di->dev, "error reading soc.ret:%d\n", ret);
+                        dev_err_ratelimited(bq27541_di->dev, "error reading soc.ret:%d\n", ret);
                         goto read_soc_err;
                 }
         } else {
@@ -438,7 +360,6 @@ read_soc_err:
         }
 }
 
-
 static int bq27541_get_average_current(void)
 {
         int ret;
@@ -454,8 +375,8 @@ static int bq27541_get_average_current(void)
         if (oppo_vooc_get_allow_reading() == true) {
                 ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_ai, &curr);
                 if (ret) {
-                        dev_err(bq27541_di->dev, "error reading current.\n");
-                        return bq27541_di->current_pre;
+                        dev_err_ratelimited(bq27541_di->dev, "error reading current.\n");
+                        return -bq27541_di->current_pre;
                 }
         } else {
                 return -bq27541_di->current_pre;
@@ -470,22 +391,16 @@ static int bq27541_get_average_current(void)
 
 static bool bq27541_get_battery_authenticate(void)
 {
-        static bool get_temp = false;
-
-        if (!bq27541_di) {
-                return true;
-        }
-        if (bq27541_di->temp_pre == 0 && get_temp == false) {
+        if (!bq27541_di)
+                return false;
+        if (!bq27541_di->temp_pre) {
                 bq27541_get_battery_temperature();
                 msleep(10);
                 bq27541_get_battery_temperature();
         }
-        get_temp = true;
-        if (bq27541_di->temp_pre == (-400 - ZERO_DEGREE_CELSIUS_IN_TENTH_KELVIN)) {
-                return false;
-        } else {
-                return true;
-        }
+
+        return bq27541_di->temp_pre &&
+               bq27541_di->temp_pre != -400 - ZERO_DEGREE_CELSIUS_IN_TENTH_KELVIN;
 }
 
 static int bq27541_get_prev_battery_mvolts(void)
@@ -494,7 +409,7 @@ static int bq27541_get_prev_battery_mvolts(void)
 		return 0;
 	}
 
-	return bq27541_di->batt_vol_pre;;
+	return bq27541_di->batt_vol_pre;
 }
 
 static int bq27541_get_prev_battery_temperature(void)
@@ -682,46 +597,55 @@ static void gauge_set_cmd_addr(struct bms_bq27541 *di, int device_type)
         }
 }
 
-static void bq27541_hw_config(struct bms_bq27541 *di)
+static int bq27541_read_control(int command, int *value)
 {
-        int ret = 0, flags = 0, device_type = 0, fw_ver = 0;
+	int ret;
 
-        bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_CTNL_STATUS);
-        udelay(66);
-        bq27541_read_i2c(BQ27541_BQ27411_REG_CNTL, &flags);
-        udelay(66);
-        ret = bq27541_read_i2c(BQ27541_BQ27411_REG_CNTL, &flags);
-        if (ret < 0) {
-                di->device_type = DEVICE_BQ27541;
-                pr_err(" error reading register %02x ret = %d\n",
-                          BQ27541_BQ27411_REG_CNTL, ret);
-                return;
-        }
-        udelay(66);
-        bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_CTNL_STATUS);
-        udelay(66);
-        bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_DEVICE_TYPE);
-        udelay(66);
-        bq27541_read_i2c(BQ27541_BQ27411_REG_CNTL, &device_type);
+	ret = bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_CTNL_STATUS);
+	if (ret < 0)
+		return ret;
+	udelay(66);
+	ret = bq27541_cntl_cmd(command);
+	if (ret < 0)
+		return ret;
+	udelay(66);
+	return bq27541_read_i2c(BQ27541_BQ27411_REG_CNTL, value);
+}
 
-        udelay(66);
-        bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_CTNL_STATUS);
-        udelay(66);
-        bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_FW_VER);
-        udelay(66);
-        bq27541_read_i2c(BQ27541_BQ27411_REG_CNTL, &fw_ver);
+static int bq27541_hw_config(struct bms_bq27541 *di)
+{
+	int ret, device_type, fw_ver;
 
-        if (device_type == DEVICE_TYPE_BQ27411) {
-                di->device_type = DEVICE_BQ27411;
-        } else {
-                di->device_type = DEVICE_BQ27541;
-                bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_CTNL_STATUS);
-                udelay(66);
-                bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_ENABLE_IT);
-        }
-        gauge_set_cmd_addr(di, di->device_type);
-        dev_err(di->dev, "DEVICE_TYPE is 0x%02X, FIRMWARE_VERSION is 0x%02X\n",
-                        device_type, fw_ver);
+	ret = bq27541_read_control(BQ27541_BQ27411_SUBCMD_DEVICE_TYPE, &device_type);
+	if (ret)
+		return ret;
+	udelay(66);
+	ret = bq27541_read_control(BQ27541_BQ27411_SUBCMD_FW_VER, &fw_ver);
+	if (ret)
+		return ret;
+
+	switch (device_type) {
+	case DEVICE_TYPE_BQ27411:
+		di->device_type = DEVICE_BQ27411;
+		break;
+	case DEVICE_TYPE_BQ27541:
+		di->device_type = DEVICE_BQ27541;
+		ret = bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_CTNL_STATUS);
+		if (ret < 0)
+			return ret;
+		udelay(66);
+		ret = bq27541_cntl_cmd(BQ27541_BQ27411_SUBCMD_ENABLE_IT);
+		if (ret < 0)
+			return ret;
+		break;
+	default:
+		dev_err(di->dev, "unsupported gauge ID %#x\n", device_type);
+		return -ENODEV;
+	}
+
+	gauge_set_cmd_addr(di, di->device_type);
+	dev_info(di->dev, "gauge ID %#x, firmware %#x\n", device_type, fw_ver);
+	return 0;
 }
 
 static void bq27541_parse_dt(struct bms_bq27541 *di)
@@ -736,10 +660,12 @@ static int sealed(void)
         /*    return control_cmd_read(di, CONTROL_STATUS) & (1 << 13);*/
         int value = 0;
 
-        bq27541_cntl_cmd(CONTROL_STATUS);
+        if (bq27541_cntl_cmd(CONTROL_STATUS) < 0)
+                return -EIO;
         /*    bq27541_cntl_cmd(di, CONTROL_STATUS);*/
         usleep_range(10000, 10000);
-        bq27541_read_i2c(CONTROL_STATUS, &value);
+        if (bq27541_read_i2c(CONTROL_STATUS, &value) < 0)
+                return -EIO;
         /*    chg_debug(" REG_CNTL: 0x%x\n", value); */
 
         if (bq27541_di->device_type == DEVICE_BQ27541) {
@@ -755,21 +681,20 @@ static int seal(void)
 {
         int i = 0;
 
-        if (sealed()) {
-                pr_err("bq27541/27411 sealed, return\n");
+        if (sealed() > 0) {
+                pr_debug("bq27541/27411 sealed\n");
                 return 1;
         }
         bq27541_cntl_cmd(SEAL_SUBCMD);
         usleep_range(10000, 10000);
         for (i = 0;i < SEAL_POLLING_RETRY_LIMIT;i++) {
-                if (sealed()) {
+                if (sealed() > 0) {
                         return 1;
                 }
                 usleep_range(10000, 10000);
         }
         return 0;
 }
-
 
 static int unseal(u32 key)
 {
@@ -826,7 +751,9 @@ static int bq27411_write_block_data_cmd(struct bms_bq27541 *di,
         /*u8 new_csum_test = 0, csum_temp = 0;*/
 
         usleep_range(1000, 1000);
-        bq27541_i2c_txsubcmd(BQ27411_DATA_CLASS_ACCESS, block_id);
+        rc = bq27541_i2c_txsubcmd(BQ27411_DATA_CLASS_ACCESS, block_id);
+        if (rc)
+                return rc;
         usleep_range(10000, 10000);
         rc = bq27541_read_i2c_onebyte(reg_addr, &old_value);
         if (rc) {
@@ -843,7 +770,9 @@ static int bq27411_write_block_data_cmd(struct bms_bq27541 *di,
                 return 1;
         }
         usleep_range(1000, 1000);
-        bq27541_i2c_txsubcmd_onebyte(reg_addr, new_value);
+        rc = bq27541_i2c_txsubcmd_onebyte(reg_addr, new_value);
+        if (rc)
+                return rc;
         usleep_range(1000, 1000);
         new_csum = (old_value + old_csum - new_value) & 0xff;
 /*
@@ -851,138 +780,29 @@ static int bq27411_write_block_data_cmd(struct bms_bq27541 *di,
         new_csum_test = 255 - ((csum_temp + new_value) % 256);
 */
         usleep_range(1000, 1000);
-        bq27541_i2c_txsubcmd_onebyte(BQ27411_CHECKSUM_ADDR, new_csum);
-        pr_err("bq27411 write blk_id = 0x%x, addr = 0x%x, old_val = 0x%x, new_val = 0x%x, old_csum = 0x%x, new_csum = 0x%x\n",
-                block_id, reg_addr, old_value, new_value, old_csum, new_csum);
-        return 0;
-}
-
-static int bq27411_read_block_data_cmd(struct bms_bq27541 *di,
-                                int block_id, u8 reg_addr)
-{
-        u8 value = 0;
-
-        usleep_range(1000, 1000);
-        bq27541_i2c_txsubcmd(BQ27411_DATA_CLASS_ACCESS, block_id);
-        usleep_range(10000, 10000);
-        bq27541_read_i2c_onebyte(reg_addr, &value);
-        return value;
+        return bq27541_i2c_txsubcmd_onebyte(BQ27411_CHECKSUM_ADDR, new_csum);
 }
 
 static int bq27411_enable_config_mode(struct bms_bq27541 *di, bool enable)
 {
-        int config_mode = 0, i = 0, rc = 0;
+	int i, rc, mode;
 
-        if (enable) {                /*enter config mode*/
-                usleep_range(1000, 1000);
-                bq27541_cntl_cmd(BQ27411_SUBCMD_SET_CFG);
-                usleep_range(1000, 1000);
-                for (i = 0; i < BQ27411_CONFIG_MODE_POLLING_LIMIT; i++) {
-                        i++;
-                        rc = bq27541_read_i2c(BQ27411_SUBCMD_CONFIG_MODE, &config_mode);
-                        if (rc < 0) {
-                                pr_err("%s i2c read error\n", __func__);
-                                return 1;
-                        }
-                        if (config_mode & BIT(4)) {
-                                break;
-                        }
-                        msleep(50);
-                }
-        } else {                /* exit config mode */
-                usleep_range(1000, 1000);
-                bq27541_cntl_cmd(BQ27411_SUBCMD_EXIT_CFG);
-                usleep_range(1000, 1000);
-                for (i = 0; i < BQ27411_CONFIG_MODE_POLLING_LIMIT; i++) {
-                        i++;
-                        rc = bq27541_read_i2c(BQ27411_SUBCMD_CONFIG_MODE, &config_mode);
-                        if (rc < 0) {
-                                pr_err("%s i2c read error\n", __func__);
-                                return 1;
-                        }
-                        if ((config_mode & BIT(4)) == 0) {
-                                break;
-                        }
-                        msleep(50);
-                }
-        }
-        if (i == BQ27411_CONFIG_MODE_POLLING_LIMIT) {
-                pr_err("%s fail config_mode = 0x%x, enable = %d\n", __func__, config_mode, enable);
-                return 1;
-        } else {
-                pr_err("%s success i = %d, config_mode = 0x%x, enable = %d\n",
-                        __func__, i, config_mode, enable);
-                return 0;
-        }
-}
+	rc = bq27541_cntl_cmd(enable ? BQ27411_SUBCMD_SET_CFG :
+			      BQ27411_SUBCMD_EXIT_CFG);
+	if (rc)
+		return rc;
+	usleep_range(1000, 1500);
 
-static bool bq27411_check_soc_smooth_parameter(struct bms_bq27541 *di, bool is_powerup)
-{
-        int value_read = 0;
-        u8 dead_band_val = 0, op_cfgb_val = 0, dodat_val = 0, rc = 0;
-
-        return true;        /*not check because it costs 5.5 seconds */
-
-        msleep(4000);
-        if (sealed()) {
-                if (!unseal(BQ27411_UNSEAL_KEY)) {
-                        return false;
-                } else {
-                        msleep(50);
-                }
-        }
-
-        if (is_powerup) {
-                dead_band_val = BQ27411_CC_DEAD_BAND_POWERUP_VALUE;
-                op_cfgb_val = BQ27411_OPCONFIGB_POWERUP_VALUE;
-                dodat_val = BQ27411_DODATEOC_POWERUP_VALUE;
-        } else {        /*shutdown*/
-                dead_band_val = BQ27411_CC_DEAD_BAND_SHUTDOWN_VALUE;
-                op_cfgb_val = BQ27411_OPCONFIGB_SHUTDOWN_VALUE;
-                dodat_val = BQ27411_DODATEOC_SHUTDOWN_VALUE;
-        }
-        rc = bq27411_enable_config_mode(di, true);
-        if (rc) {
-                pr_err("%s enable config mode fail\n", __func__);
-                return false;
-        }
-        /*enable block data control */
-        rc = bq27541_i2c_txsubcmd_onebyte(BQ27411_BLOCK_DATA_CONTROL, 0x00);
-        if (rc) {
-                pr_err("%s enable block data control fail\n", __func__);
-                goto check_error;
-        }
-        usleep_range(5000, 5000);
-
-        /*check cc-dead-band*/
-        value_read = bq27411_read_block_data_cmd(di,
-                                                BQ27411_CC_DEAD_BAND_ID, BQ27411_CC_DEAD_BAND_ADDR);
-        if (value_read != dead_band_val) {
-                pr_err("%s cc_dead_band error, value_read = 0x%x\n", __func__, value_read);
-                goto check_error;
-        }
-
-        /*check opconfigB*/
-        value_read = bq27411_read_block_data_cmd(di,
-                                                BQ27411_OPCONFIGB_ID, BQ27411_OPCONFIGB_ADDR);
-        if (value_read != op_cfgb_val) {
-                pr_err("%s opconfigb error, value_read = 0x%x\n", __func__, value_read);
-                goto check_error;
-        }
-
-        /*check dodateoc*/
-        value_read = bq27411_read_block_data_cmd(di,
-                                                BQ27411_DODATEOC_ID, BQ27411_DODATEOC_ADDR);
-        if (value_read != dodat_val) {
-                pr_err("%s dodateoc error, value_read = 0x%x\n", __func__, value_read);
-                goto check_error;
-        }
-        bq27411_enable_config_mode(di, false);
-        return true;
-
-check_error:
-        bq27411_enable_config_mode(di, false);
-        return false;
+	for (i = 0; i < BQ27411_CONFIG_MODE_POLLING_LIMIT; i++) {
+		rc = bq27541_read_i2c(BQ27411_SUBCMD_CONFIG_MODE, &mode);
+		if (rc)
+			return rc;
+		if (!!(mode & BIT(4)) == enable)
+			return 0;
+		msleep(50);
+	}
+	dev_err(di->dev, "gauge config mode %d timed out\n", enable);
+	return -ETIMEDOUT;
 }
 
 static int bq27411_write_soc_smooth_parameter(struct bms_bq27541 *di, bool is_powerup)
@@ -1007,7 +827,9 @@ static int bq27411_write_soc_smooth_parameter(struct bms_bq27541 *di, bool is_po
                 return 1;
         }
         /*enable block data control */
-        bq27541_i2c_txsubcmd_onebyte(BQ27411_BLOCK_DATA_CONTROL, 0x00);
+        rc = bq27541_i2c_txsubcmd_onebyte(BQ27411_BLOCK_DATA_CONTROL, 0x00);
+        if (rc)
+                goto exit_config_mode;
 
         usleep_range(5000, 5000);
         /* step1: update cc-dead-band */
@@ -1031,8 +853,7 @@ static int bq27411_write_soc_smooth_parameter(struct bms_bq27541 *di, bool is_po
                 pr_err("%s dodateoc fail\n", __func__);
                 goto exit_config_mode;
         }
-        bq27411_enable_config_mode(di, false);
-        return 0;
+        return bq27411_enable_config_mode(di, false);
 
 exit_config_mode:
         bq27411_enable_config_mode(di, false);
@@ -1042,13 +863,13 @@ exit_config_mode:
 static void bq27411_modify_soc_smooth_parameter(struct bms_bq27541 *di, bool is_powerup)
 {
         int rc = 0;
-        bool check_result = false, tried_again = false;
+        int attempt;
 
         if (di->modify_soc_smooth == false || di->device_type == DEVICE_BQ27541) {
                 return;
         }
 
-        pr_err("%s begin\n", __func__);
+        pr_debug("%s begin\n", __func__);
         if (sealed()) {
                 if (!unseal(BQ27411_UNSEAL_KEY)) {
                         return;
@@ -1056,25 +877,20 @@ static void bq27411_modify_soc_smooth_parameter(struct bms_bq27541 *di, bool is_
                         msleep(50);
                 }
         }
-write_parameter:
-        rc = bq27411_write_soc_smooth_parameter(di, is_powerup);
-        if (rc && tried_again == false) {
-                tried_again = true;
-                goto write_parameter;
-        } else {
-                check_result = bq27411_check_soc_smooth_parameter(di, is_powerup);
-                if (check_result == false && tried_again == false) {
-                        tried_again = true;
-                        goto write_parameter;
-                }
+        for (attempt = 0; attempt < 2; attempt++) {
+                rc = bq27411_write_soc_smooth_parameter(di, is_powerup);
+                if (!rc)
+                        break;
         }
+        if (rc)
+                dev_warn(di->dev, "could not update SOC smoothing parameters: %d\n", rc);
 
         usleep_range(1000, 1000);
         if (sealed() == 0) {
                 usleep_range(1000, 1000);
                 seal();
         }
-        pr_err("%s end\n", __func__);
+        pr_debug("%s end\n", __func__);
 }
 
 static void register_gauge_devinfo(struct bms_bq27541 *di)
@@ -1137,7 +953,6 @@ static void bq27541_reset(struct i2c_client *client)
         }
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
 static int bq27541_pm_resume(struct device *dev)
 {
         if (!bq27541_di) {
@@ -1163,33 +978,17 @@ static const struct dev_pm_ops bq27541_pm_ops = {
         .resume                = bq27541_pm_resume,
         .suspend                = bq27541_pm_suspend,
 };
-#else /*(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))*/
-static int bq27541_resume(struct i2c_client *client)
-{
-        if (!bq27541_di) {
-                return 0;
-        }
-        atomic_set(&bq27541_di->suspended, 0);
-        bq27541_get_battery_soc();
-        return 0;
-}
-
-static int bq27541_suspend(struct i2c_client *client, pm_message_t mesg)
-{
-        if (!bq27541_di) {
-                return 0;
-        }
-        atomic_set(&bq27541_di->suspended, 1);
-        return 0;
-}
-#endif /*(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))*/
 
 static int bq27541_driver_probe(struct i2c_client *client, const struct i2c_device_id *id)
 {
         struct bms_bq27541 *di;
-        struct oppo_gauge_chip        *chip;
+        struct oppo_gauge_chip *chip;
+        int ret;
 
-        di = kzalloc(sizeof(*di), GFP_KERNEL);
+        if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_WORD_DATA |
+                                     I2C_FUNC_SMBUS_BYTE_DATA))
+                return -EOPNOTSUPP;
+        di = devm_kzalloc(&client->dev, sizeof(*di), GFP_KERNEL);
         if (!di) {
                 dev_err(&client->dev, "failed to allocate device info data\n");
                 return -ENOMEM;
@@ -1201,14 +1000,15 @@ static int bq27541_driver_probe(struct i2c_client *client, const struct i2c_devi
         atomic_set(&di->suspended, 0);
         new_client = client;
         bq27541_parse_dt(di);
-        bq27541_hw_config(di);
-/*
-        INIT_DELAYED_WORK(&di->hw_config, bq27541_hw_config);
-        schedule_delayed_work(&di->hw_config, 0);
-*/
+        ret = bq27541_hw_config(di);
+        if (ret) {
+                dev_err(&client->dev, "gauge identification failed: %d\n", ret);
+                new_client = NULL;
+                return ret;
+        }
         di->soc_pre = 50;
         di->batt_vol_pre = 3800000;
-        di->current_pre = 999;
+        di->current_pre = 0;
         bq27541_di = di;
         bq27411_modify_soc_smooth_parameter(di, true);
 
@@ -1227,9 +1027,6 @@ static int bq27541_driver_probe(struct i2c_client *client, const struct i2c_devi
         chip->device_type = bq27541_di->device_type;
         oppo_gauge_init(chip);
         register_gauge_devinfo(di);
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-	oppo_fuelgauged_init_flag = 1;
-#endif
 
         chg_debug(" success\n");
         return 0;
@@ -1239,7 +1036,6 @@ static int bq27541_driver_probe(struct i2c_client *client, const struct i2c_devi
   *   [platform_driver API]
   *
   *********************************************************/
-
 
 static const struct of_device_id bq27541_match[] = {
         { .compatible = "oppo,bq27541-battery"},
@@ -1252,22 +1048,16 @@ static const struct i2c_device_id bq27541_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, bq27541_id);
 
-
 static struct i2c_driver bq27541_i2c_driver = {
         .driver                = {
                 .name = "bq27541-battery",
+                .suppress_bind_attrs = true,
                 .owner        = THIS_MODULE,
                 .of_match_table = bq27541_match,
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
                 .pm                = &bq27541_pm_ops,
-#endif
         },
         .probe                = bq27541_driver_probe,
         .shutdown        = bq27541_reset,
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-        .resume         = bq27541_resume,
-        .suspend        = bq27541_suspend,
-#endif
         .id_table        = bq27541_id,
 };
 /*----------------------------------------------------------------------------*/

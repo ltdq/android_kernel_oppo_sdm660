@@ -18,7 +18,6 @@
 #ifndef __OPPO_BQ27541_H__
 #define __OPPO_BQ27541_H__
 
-
 #define OPPO_USE_FAST_CHARGER
 #define DRIVER_VERSION                  "1.1.0"
 
@@ -55,7 +54,6 @@
 #define BQ27541_REG_LOGBUF               0x34
 #define BQ27541_REG_DOD0                 0x36
 
-
 #define BQ27541_FLAG_DSC                BIT(0)
 #define BQ27541_FLAG_FC                 BIT(9)
 
@@ -90,7 +88,6 @@
 #define BQ27541_SUBCMD_RESET           0x0041
 #define ZERO_DEGREE_CELSIUS_IN_TENTH_KELVIN   (-2731)
 #define BQ27541_INIT_DELAY      ((HZ)*1)
-
 
 /*----------------------- Bq27411 standard data commands----------------------------------------- */
 
@@ -151,7 +148,6 @@
 #define BQ27541_BQ27411_SUBCMD_DISABLE_DLOG            0x0019
 #define BQ27541_BQ27411_SUBCMD_DISABLE_IT              0x0023
 
-
 #define CAPACITY_SALTATE_COUNTER                       4
 #define CAPACITY_SALTATE_COUNTER_NOT_CHARGING          20
 #define CAPACITY_SALTATE_COUNTER_80                    30
@@ -159,17 +155,14 @@
 #define CAPACITY_SALTATE_COUNTER_95                    60
 #define CAPACITY_SALTATE_COUNTER_FULL                  120
 
-
 #define BATTERY_2700MA                                 0
 #define BATTERY_3000MA                                 1
 #define TYPE_INFO_LEN                                  8
-
 
 #define DEVICE_TYPE_BQ27541                            0x0541
 #define DEVICE_TYPE_BQ27411                            0x0421
 #define DEVICE_BQ27541                                 0
 #define DEVICE_BQ27411                                 1
-
 
 #define CONTROL_CMD                                    0x00
 #define CONTROL_STATUS                                 0x00
@@ -239,7 +232,6 @@ struct cmd_address {
         u8        reg_logidx;
         u8        reg_logbuf;
         u8        reg_dod0;
-
 
 /*      bq27411 sub cmds       */
         u16 subcmd_cntl_status;
