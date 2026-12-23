@@ -1459,6 +1459,23 @@ static int msm_snd_card_late_probe(struct snd_soc_card *card)
 	return ret;
 }
 
+static int ak4376_audrx_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_component *component = rtd->codec_dais[0]->component;
+	struct snd_soc_dapm_context *dapm;
+
+	if (!component)
+		return -EINVAL;
+
+	dapm = snd_soc_component_get_dapm(component);
+	snd_soc_dapm_ignore_suspend(dapm, "AK4376 HPL");
+	snd_soc_dapm_ignore_suspend(dapm, "AK4376 HPR");
+	snd_soc_dapm_ignore_suspend(dapm, "Playback");
+	snd_soc_dapm_sync(dapm);
+
+	return 0;
+}
+
 static struct snd_soc_ops msm_tdm_be_ops = {
 	.startup = msm_tdm_snd_startup,
 	.shutdown = msm_tdm_snd_shutdown,
@@ -3077,6 +3094,24 @@ static void msm_int_dt_parse_cap_info(struct platform_device *pdev,
 		 MICBIAS_EXT_BYP_CAP : MICBIAS_NO_EXT_BYP_CAP);
 }
 
+/* Change only the codec on this card's copy of the MI2S links. */
+static void msm_int_configure_mi2s(struct device_node *np,
+				   struct snd_soc_dai_link *links)
+{
+	bool akm = of_property_match_string(np, "oppo,headphone-pa", "akm") >= 0;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(msm_mi2s_be_dai_links); i++) {
+		struct snd_soc_dai_link *link = &links[i];
+
+		if (akm && link->id == MSM_BACKEND_DAI_PRI_MI2S_RX) {
+			link->codec_name = "ak4376.6-0010";
+			link->codec_dai_name = "ak4376-AIF1";
+			link->init = ak4376_audrx_init;
+		}
+	}
+}
+
 static struct snd_soc_card *msm_int_populate_sndcard_dailinks(
 						struct device *dev)
 {
@@ -3107,6 +3142,7 @@ static struct snd_soc_card *msm_int_populate_sndcard_dailinks(
 		memcpy(dailink + len1,
 		       msm_mi2s_be_dai_links,
 		       sizeof(msm_mi2s_be_dai_links));
+		msm_int_configure_mi2s(dev->of_node, dailink + len1);
 		len1 += ARRAY_SIZE(msm_mi2s_be_dai_links);
 	}
 	if (of_property_read_bool(dev->of_node,

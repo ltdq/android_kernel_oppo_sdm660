@@ -1312,4 +1312,14 @@ config SND_SOC_TPA6130A2
 	tristate "Texas Instruments TPA6130A2 headphone amplifier"
 	depends on I2C
 
+if MACH_OPPO_SDM660 && SND_SOC=y && I2C=y && GPIOLIB
+
+config SND_SOC_OPPO_AK4376
+	bool "OPPO AKM AK4376 headphone DAC"
+	depends on OPPO_COMMON_SOFT
+	default y
+	select REGMAP_I2C
+
+endif
+
 endmenu
