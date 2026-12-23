@@ -50,50 +50,31 @@ struct ak4376_priv {
 	u8 pcb_version;
 };
 
+/* PDN resets the chip to these values, not to the OPPO mixer setup. */
 static const struct reg_default ak4376_reg[] = {
-	{ 0x0, 0x01 }, /*    0x00    AK4376_00_POWER_MANAGEMENT1        */
-	{ 0x1, 0x33 }, /*    0x01    AK4376_01_POWER_MANAGEMENT2        */
-	{ 0x2, 0x01 }, /*    0x02    AK4376_02_POWER_MANAGEMENT3        */
-	{ 0x3, 0x53 }, /*    0x03    AK4376_03_POWER_MANAGEMENT4        */
-	{ 0x4, 0x14 }, /*    0x04    AK4376_04_OUTPUT_MODE_SETTING    */
-	{ 0x5, 0x0a }, /*    0x05    AK4376_05_CLOCK_MODE_SELECT        */
-	{ 0x6, 0x00 }, /*    0x06    AK4376_06_DIGITAL_FILTER_SELECT    */
-	{ 0x7, 0x21 }, /*    0x07    AK4376_07_DAC_MONO_MIXING        */
-	{ 0x8, 0x00 }, /*    0x08    AK4376_08_RESERVED                */
-	{ 0x9, 0x00 }, /*    0x09    AK4376_09_RESERVED                */
-	{ 0xA, 0x00 }, /*    0x0A    AK4376_0A_RESERVED                */
-	{ 0xB, 0x12 }, /*    0x0B    AK4376_0B_LCH_OUTPUT_VOLUME        */
-	{ 0xC, 0x12 }, /*    0x0C    AK4376_0C_RCH_OUTPUT_VOLUME        */
-	{ 0xD, 0x0b }, /*    0x0D    AK4376_0D_HP_VOLUME_CONTROL        */
-	{ 0xE, 0x00 }, /*    0x0E    AK4376_0E_PLL_CLK_SOURCE_SELECT    */
-	{ 0xF, 0x00 }, /*    0x0F    AK4376_0F_PLL_REF_CLK_DIVIDER1    */
-	{ 0x10, 0x04 }, /*    0x10    AK4376_10_PLL_REF_CLK_DIVIDER2    */
-	{ 0x11, 0x00 }, /*    0x11    AK4376_11_PLL_FB_CLK_DIVIDER1    */
-	{ 0x12, 0x3f }, /*    0x12    AK4376_12_PLL_FB_CLK_DIVIDER2    */
-	{ 0x13, 0x01 }, /*    0x13    AK4376_13_DAC_CLK_SOURCE        */
-	{ 0x14, 0x09 }, /*    0x14    AK4376_14_DAC_CLK_DIVIDER        */
-	{ 0x15, 0x50 }, /*    0x15    AK4376_15_AUDIO_IF_FORMAT        */
-	{ 0x16, 0x00 }, /*    0x16    AK4376_16_DUMMY                    */
-	{ 0x17, 0x00 }, /*    0x17    AK4376_17_DUMMY                    */
-	{ 0x18, 0x00 }, /*    0x18    AK4376_18_DUMMY                    */
-	{ 0x19, 0x00 }, /*    0x19    AK4376_19_DUMMY                    */
-	{ 0x1A, 0x00 }, /*    0x1A    AK4376_1A_DUMMY                    */
-	{ 0x1B, 0x00 }, /*    0x1B    AK4376_1B_DUMMY                    */
-	{ 0x1C, 0x00 }, /*    0x1C    AK4376_1C_DUMMY                    */
-	{ 0x1D, 0x00 }, /*    0x1D    AK4376_1D_DUMMY                    */
-	{ 0x1E, 0x00 }, /*    0x1E    AK4376_1E_DUMMY                    */
-	{ 0x1F, 0x00 }, /*    0x1F    AK4376_1F_DUMMY                    */
-	{ 0x20, 0x00 }, /*    0x20    AK4376_20_DUMMY                    */
-	{ 0x21, 0x00 }, /*    0x21    AK4376_21_DUMMY                    */
-	{ 0x22, 0x00 }, /*    0x22    AK4376_22_DUMMY                    */
-	{ 0x23, 0x00 }, /*    0x23    AK4376_23_DUMMY                    */
-	{ 0x24, 0x00 }, /*    0x24    AK4376_24_MODE_CONTROL            */
-	{ 0x25, 0x6c }, /*    0x25                                      */
-	{ 0x26, 0x20 }, /*    0x26    AK4376_26_DAC_ADJUSTMENT_1        */
-	{ 0x27, 0x00 }, /*    0x27                                      */
-	{ 0x28, 0x00 }, /*    0x28                                      */
-	{ 0x29, 0x00 }, /*    0x29                                      */
-	{ 0x2A, 0x07 }, /*    0x2A    AK4376_2A_DAC_ADJUSTMENT_2        */
+	{ 0x00, 0x00 }, { 0x01, 0x00 }, { 0x02, 0x00 }, { 0x03, 0x00 },
+	{ 0x04, 0x00 }, { 0x05, 0x00 }, { 0x06, 0x00 }, { 0x07, 0x00 },
+	{ 0x0b, 0x19 }, { 0x0c, 0x19 }, { 0x0d, 0x0b }, { 0x0e, 0x00 },
+	{ 0x0f, 0x00 }, { 0x10, 0x00 }, { 0x11, 0x00 }, { 0x12, 0x00 },
+	{ 0x13, 0x00 }, { 0x14, 0x00 }, { 0x15, 0x40 }, { 0x24, 0x00 },
+	{ 0x26, 0x20 }, { 0x2a, 0x07 },
+};
+
+static const struct reg_sequence ak4376_board_init[] = {
+	{ AK4376_00_POWER_MANAGEMENT1, 0x01 },
+	{ AK4376_01_POWER_MANAGEMENT2, 0x33 },
+	{ AK4376_02_POWER_MANAGEMENT3, 0x01 },
+	{ AK4376_03_POWER_MANAGEMENT4, 0x53 },
+	{ AK4376_04_OUTPUT_MODE_SETTING, 0x14 },
+	{ AK4376_05_CLOCK_MODE_SELECT, 0x0a },
+	{ AK4376_07_DAC_MONO_MIXING, 0x21 },
+	{ AK4376_0B_LCH_OUTPUT_VOLUME, 0x12 },
+	{ AK4376_0C_RCH_OUTPUT_VOLUME, 0x12 },
+	{ AK4376_10_PLL_REF_CLK_DIVIDER2, 0x04 },
+	{ AK4376_12_PLL_FB_CLK_DIVIDER2, 0x3f },
+	{ AK4376_13_DAC_CLK_SOURCE, 0x01 },
+	{ AK4376_14_DAC_CLK_DIVIDER, 0x09 },
+	{ AK4376_15_AUDIO_IF_FORMAT, 0x50 },
 };
 
 static int ak4376_set_power(struct ak4376_priv *ak4376, bool on)
@@ -1177,6 +1158,7 @@ static const struct regmap_config ak4376_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
 	.max_register = AK4376_2A_DAC_ADJUSTMENT_2,
+	.use_single_rw = true,
 	.reg_defaults = ak4376_reg,
 	.num_reg_defaults = ARRAY_SIZE(ak4376_reg),
 	.cache_type = REGCACHE_RBTREE,
@@ -1398,6 +1380,12 @@ static int ak4376_i2c_probe(struct i2c_client *i2c,
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "failed to communicate with codec\n");
+
+	/* Seed the cache while PDN is asserted. Replay it on first power up. */
+	ret = regmap_multi_reg_write(ak4376->regmap, ak4376_board_init,
+				     ARRAY_SIZE(ak4376_board_init));
+	if (ret)
+		return ret;
 
 	return devm_snd_soc_register_component(dev, &ak4376_component_driver,
 					       &ak4376_dai, 1);
