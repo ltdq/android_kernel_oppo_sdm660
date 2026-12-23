@@ -17,61 +17,18 @@
 #define _OPPO_CHARGER_H_
 
 #include <linux/power_supply.h>
+#include <linux/time64.h>
 #include <linux/workqueue.h>
-#include <linux/version.h>
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
-#include <linux/wakelock.h>
-#endif
-#ifdef CONFIG_HAS_EARLYSUSPEND
-#include <linux/earlysuspend.h>
-#elif CONFIG_FB
+#if IS_ENABLED(CONFIG_FB)
 #include <linux/notifier.h>
 #include <linux/fb.h>
-#ifdef CONFIG_DRM_MSM
-#include <linux/msm_drm_notify.h>
-#endif
 #endif
 
-#ifdef CONFIG_OPPO_CHARGER_MTK
-#include <linux/i2c.h>
-#ifdef CONFIG_OPPO_CHARGER_6750T
-#include <mt-plat/battery_meter.h>
-#include <mt-plat/mt_boot.h>
-#elif defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-#include <mt-plat/battery_meter.h>
-#include <mt-plat/mtk_boot.h>
-#else /* CONFIG_OPPO_CHARGER_6750T */
-#include <mach/mt_typedefs.h>
-#include <mach/mt_boot.h>
-#endif /* CONFIG_OPPO_CHARGER_6750T */
-#else /* CONFIG_OPPO_CHARGER_MTK */
 #include <linux/regulator/driver.h>
 #include <linux/regulator/of_regulator.h>
 #include <linux/regulator/machine.h>
-#include <linux/qpnp/qpnp-adc.h>
 #include <soc/oppo/boot_mode.h>
-#ifdef CONFIG_OPPO_MSM8953N_CHARGER
-#include "charger_ic/oppo_battery_msm8953_N.h"
-#elif defined CONFIG_OPPO_MSM8953_CHARGER
-#include "charger_ic/oppo_battery_msm8953.h"
-#elif defined CONFIG_OPPO_MSM8998_CHARGER
-#include "charger_ic/oppo_battery_msm8998.h"
-#elif defined CONFIG_OPPO_MSM8998O_CHARGER
-#include "charger_ic/oppo_battery_msm8998_O.h"
-#elif defined CONFIG_OPPO_MSM8998P_CHARGER
 #include "charger_ic/oppo_battery_msm8998_P.h"
-#elif defined CONFIG_OPPO_CHARGE_450_O
-#include "charger_ic/oppo_battery_sdm450_O.h"
-#else /* CONFIG_OPPO_MSM8953_CHARGER */
-#include "charger_ic/oppo_battery_msm8976.h"
-#endif /* CONFIG_OPPO_MSM8953_CHARGER */
-
-#endif /* CONFIG_OPPO_CHARGER_MTK */
-#ifdef CONFIG_OPPO_CHARGER_MTK6771
-#include "charger_ic/smb1351-charger.h"
-#endif
-#define CHG_LOG_CRTI 1
-#define CHG_LOG_FULL 2
 
 #define OPCHG_PWROFF_HIGH_BATT_TEMP		770
 #define OPCHG_PWROFF_EMERGENCY_BATT_TEMP	850
@@ -84,13 +41,6 @@
 
 #define OPCHG_FAST_CHG_MAX_MA                       2000
 
-#define FEATURE_PRINT_CHGR_LOG
-#define FEATURE_PRINT_BAT_LOG
-#define FEATURE_PRINT_GAUGE_LOG
-#define FEATURE_PRINT_STATUS_LOG
-/*#define FEATURE_PRINT_OTHER_LOG*/
-#define FEATURE_PRINT_VOTE_LOG
-#define FEATURE_PRINT_ICHGING_LOG
 #define FEATURE_VBAT_PROTECT
 
 #define NOTIFY_CHARGER_OVER_VOL                     1
@@ -113,10 +63,10 @@
 #define NOTIFY_SHORT_C_BAT_DYNAMIC_ERR_CODE5        19
 
 #define chg_debug(fmt, ...) \
-        printk(KERN_NOTICE "[OPPO_CHG][%s]"fmt, __func__, ##__VA_ARGS__)
+        pr_debug("%s: " fmt, __func__, ##__VA_ARGS__)
 
 #define chg_err(fmt, ...) \
-        printk(KERN_ERR "[OPPO_CHG][ERROR][%s]"fmt, __func__, ##__VA_ARGS__)
+        pr_err_ratelimited("%s: " fmt, __func__, ##__VA_ARGS__)
 
 typedef enum {
         CHG_NONE = 0,
@@ -153,18 +103,6 @@ typedef enum {
         BATTERY_STATUS__INVALID
 }
 OPPO_CHG_TBATT_STATUS;
-
-typedef enum {
-        CRITICAL_LOG_NORMAL = 0,
-        CRITICAL_LOG_UNABLE_CHARGING,
-        CRITICAL_LOG_BATTTEMP_ABNORMAL,
-        CRITICAL_LOG_VCHG_ABNORMAL,
-        CRITICAL_LOG_VBAT_TOO_HIGH,
-        CRITICAL_LOG_CHARGING_OVER_TIME,
-        CRITICAL_LOG_VOOC_WATCHDOG,
-        CRITICAL_LOG_VOOC_BAD_CONNECTED,
-        CRITICAL_LOG_VOOC_BTB
-}OPPO_CHG_CRITICAL_LOG;
 
 typedef enum {
         CHARGING_STATUS_CCCV                =        0X01,
@@ -309,19 +247,17 @@ struct normalchg_gpio_pinctrl {
         struct pinctrl_state *charger_gpio_as_output1;
         struct pinctrl_state *charger_gpio_as_output2;
 };
-struct usb_shell_ctrl_gpio_pinctrl {
-        int                     usb_shell_gpio;
-        struct pinctrl          *pinctrl;
-        struct pinctrl_state    *usb_shell_ctrl_active;
-        struct pinctrl_state    *usb_shell_ctrl_sleep;
-        struct pinctrl_state    *usb_shell_ctrl_default;
+
+struct short_c_voltage_history {
+	int samples[5];
+	unsigned int count;
+	unsigned int next;
 };
 
 struct short_c_batt_data {
         int short_c_bat_cv_mv;
 
         int batt_chging_cycle_threshold;
-        int batt_chging_cycles;
 
         int cv_timer1;
         int full_timer2;
@@ -343,26 +279,21 @@ struct short_c_batt_data {
         int ex2_low_ibatt_count;
         int ex2_high_ibatt_count;
 
-        int dyna1_low_avg_dv_mv;
-        int dyna1_high_avg_dv_mv;
-        int dyna1_delta_dv_mv;
-        int dyna2_low_avg_dv_mv;
-        int dyna2_high_avg_dv_mv;
-        int dyna2_delta_dv_mv;
+	/* One history per temperature range and full-charge observation time. */
+	struct short_c_voltage_history history[2][2];
+	time64_t history_updated[2];
 
-        int is_recheck_on;
         int is_switch_on;
         int is_feature_sw_on;
         int is_feature_hw_on;
 
         int err_code;
-        int update_change;
+
         bool in_idle;
         bool cv_satus;
         bool disable_rechg;
         bool shortc_gpio_status;
-        u8 ic_volt_threshold;
-		bool ic_short_otp_st;
+
         bool limit_chg;
         bool limit_rechg;
 };
@@ -372,51 +303,20 @@ struct oppo_chg_chip {
         struct device           *dev;
         const struct oppo_chg_operations *chg_ops;
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
         struct power_supply        *ac_psy;
-#else
-        struct power_supply        ac_psy;
-#endif
 
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        struct power_supply_desc        ac_psd;
-        struct power_supply_config      ac_cfg;
-        struct power_supply_desc        usb_psd;
-        struct power_supply_config      usb_cfg;
-        struct power_supply_desc        battery_psd;
-#endif
-#ifdef CONFIG_OPPO_CHARGER_MTK
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-        struct power_supply     *usb_psy;
-#else
-        struct power_supply     usb_psy;
-#endif
-#else
         struct power_supply     *usb_psy;
         struct qcom_pmic        pmic_spmi;
-#endif
-#ifdef CONFIG_OPPO_CHARGER_MTK6771
-        struct smb1351_charger  smb1351;
-#endif
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
         struct power_supply     *batt_psy;
-#else
-        struct power_supply     batt_psy;
-#endif
 /*        struct battery_data battery_main        */
         struct delayed_work     update_work;
         struct delayed_work     mmi_adapter_in_work;
         struct delayed_work        short_check_fast_to_normal_work;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
-        struct wake_lock        suspend_lock;
-#else
         struct wakeup_source    *suspend_ws;
-#endif
         atomic_t                charger_suspended;
 
         struct oppo_chg_limits    limits;
         struct tbatt_anti_shake   anti_shake_bound;
-        int                       usb_switch_gpio;
         struct short_c_batt_data  short_c_batt;
 
         bool          charger_exist;
@@ -467,12 +367,6 @@ struct oppo_chg_chip {
         bool          calling_on;
 
         bool          ac_online;
-#ifdef         CONFIG_OPPO_CHARGER_MTK
-        bool          usb_online;
-        bool          otg_online;
-#endif
-        bool          usb_shell_ctrl;
-        bool          otg_switch;
         int           mmi_chg;
         int           stop_chg;
         int           mmi_fastchg;
@@ -487,57 +381,20 @@ struct oppo_chg_chip {
         bool          bq25890h_flag;
         bool          chg_ctrl_by_calling;
         bool          fg_bcl_poll;
-#ifdef CONFIG_HAS_EARLYSUSPEND
-        struct early_suspend chg_early_suspend;
-#elif CONFIG_FB
+#if IS_ENABLED(CONFIG_FB)
         struct notifier_block chg_fb_notify;
 #endif
         struct normalchg_gpio_pinctrl           normalchg_gpio;
-        struct usb_shell_ctrl_gpio_pinctrl      usb_shell_ctrl_gpio;
         int                 chargerid_volt;
         bool                chargerid_volt_got;
         int                 enable_shipmode;
         int                 short_check_fast_to_normal_flag;
-/*add for bq24190 charger_type detect*/
-        bool                usb_enum_enable;
-        struct hrtimer      usb_enum_hrtimer;
-        int                 usb_enum_type;
-        bool                usb_enum_timeout;
         bool                overtemp_status;
-        struct task_struct  *shortc_thread;
-        struct hrtimer      usb_distinguish_hrtimer;
-        int                 hrtimer_flag;
 
 	struct task_struct *tbatt_pwroff_task;
 };
-enum {
-        USB_ENUM_DISABLE = 0,
-        USB_ENUM_DEFAULT,
-        USB_ENUM_DETECTED,
-        USB_ENUM_TIMEOUT,
-        USB_ENUM_USB_TYPE,
-};
-#ifdef CONFIG_OPPO_CHARGER_MTK6771
-struct smb_irq_info {
-        const char              *name;
-        int (*smb_irq)(struct oppo_chg_chip *chip, u8 rt_stat);
-        int                     high;
-        int                     low;
-};
-
-struct irq_handler_info {
-        u8                      stat_reg;
-        u8                      val;
-        u8                      prev_val;
-        struct smb_irq_info     irq_info[4];
-};
-#endif
 struct oppo_chg_operations {
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        int (*dump_registers) (struct oppo_chg_chip *chip);
-#else
         void (*dump_registers)(struct oppo_chg_chip *chip);
-#endif
         void (*disable_adjust_fv)(void);
         int (*kick_wdt)(struct oppo_chg_chip *chip);
         int (*hardware_init)(struct oppo_chg_chip *chip);
@@ -560,33 +417,19 @@ struct oppo_chg_operations {
         bool (*check_charger_resume)(struct oppo_chg_chip *chip);
 
         int (*get_charger_type)(void);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        int (*get_chg_pretype)(void);
-#endif
         int (*get_charger_volt)(void);
         int (*get_chargerid_volt)(struct oppo_chg_chip *chip);
         void (*set_chargerid_switch_val)(struct oppo_chg_chip *chip, int value);
         int (*get_chargerid_switch_val)(struct oppo_chg_chip *chip);
-        void (*set_usb_shell_ctrl_val) (struct oppo_chg_chip *chip, int value);
-        int (*get_usb_shell_ctrl_val) (struct oppo_chg_chip *chip);
         bool (*check_chrdet_status)(void);
         int (*get_boot_mode)(void);
         int (*get_boot_reason)(void);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        #if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        int (*get_instant_vbatt)(kal_bool);
-#else
         int (*get_instant_vbatt)(void);
-#endif
-#else
-        int (*get_instant_vbatt)(void);
-#endif
         int (*get_rtc_soc)(void);
         int (*set_rtc_soc)(int val);
         void (*set_power_off)(void);
         void (*usb_connect)(void);
         void (*usb_disconnect)(void);
-#ifndef CONFIG_OPPO_CHARGER_MTK
         int (*get_aicl_ma)(struct oppo_chg_chip *chip);
         void(*rerun_aicl)(struct oppo_chg_chip *chip);
         int (*tlim_en)(struct oppo_chg_chip *chip, bool);
@@ -594,7 +437,6 @@ struct oppo_chg_operations {
         int(*otg_pulse_skip_disable)(struct oppo_chg_chip *chip, enum skip_reason, bool);
         int(*set_dp_dm)(struct oppo_chg_chip *chip, int);
         int(*calc_flash_current)(struct oppo_chg_chip *chip);
-#endif
         int (*get_chg_current_step)(struct oppo_chg_chip *chip);
         bool (*need_to_check_ibatt)(struct oppo_chg_chip *chip);
 #ifdef CONFIG_OPPO_RTC_DET_SUPPORT
@@ -638,13 +480,6 @@ int oppo_is_vooc_project(void);
 
 int oppo_chg_show_vooc_logo_ornot(void);
 
-bool get_otg_switch(void);
-
-#ifdef CONFIG_OPPO_CHARGER_MTK
-bool oppo_chg_get_otg_online(void);
-void oppo_chg_set_otg_online(bool online);
-#endif
-
 bool oppo_chg_get_batt_full(void);
 bool oppo_chg_get_rechging_status(void);
 
@@ -652,18 +487,13 @@ bool oppo_chg_check_chip_is_null(void);
 void oppo_chg_set_charger_type_unknown(void);
 int oppo_chg_get_charger_voltage(void);
 void oppo_chg_set_chargerid_switch_val(int value);
-void oppo_set_usb_shell_ctrl(int value);
-int oppo_get_usb_shell_ctrl(void);
 void oppo_chg_turn_on_charging(struct oppo_chg_chip *chip);
 
 void oppo_chg_clear_chargerid_info(void);
-#ifndef CONFIG_OPPO_CHARGER_MTK
 void oppo_chg_variables_reset(struct oppo_chg_chip *chip, bool in);
 void oppo_chg_external_power_changed(struct power_supply *psy);
-#endif
 int oppo_is_rf_ftm_mode(void);
 void oppo_short_check_fast_to_normal(struct oppo_chg_chip *chip);
 
-int oppo_tbatt_power_off_task_init(struct oppo_chg_chip *chip);
 void oppo_tbatt_power_off_task_wakeup(void);
 #endif /*_OPPO_CHARGER_H_*/

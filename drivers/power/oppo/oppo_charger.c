@@ -19,24 +19,10 @@
 #include <asm/uaccess.h>
 #include <linux/of_gpio.h>
 #include <linux/kthread.h>
+#include <linux/seq_file.h>
+#include <uapi/linux/sched/types.h>
 #include <linux/reboot.h>
 
-#ifdef CONFIG_OPPO_CHARGER_MTK
-
-#ifdef CONFIG_OPPO_CHARGER_6750T
-#include <mt_boot_common.h>
-#include <mt-plat/mt_boot.h>
-#elif defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-#include <mtk_boot_common.h>
-#include <mt-plat/mtk_boot.h>
-#include <linux/gpio.h>
-#else
-#include <mach/mt_boot.h>
-#include <mach/mt_typedefs.h>
-#include <mach/mt_gpio.h>
-#endif
-
-#else
 #include <linux/spinlock.h>
 #include <linux/gpio.h>
 #include <linux/errno.h>
@@ -50,55 +36,19 @@
 #include <linux/regulator/driver.h>
 #include <linux/regulator/of_regulator.h>
 #include <linux/regulator/machine.h>
-#include <linux/spmi.h>
+
 #include <linux/printk.h>
 #include <linux/ratelimit.h>
-#include <linux/debugfs.h>
-#include <linux/leds.h>
+
 #include <linux/rtc.h>
-#include <linux/qpnp/qpnp-adc.h>
-#include <linux/batterydata-lib.h>
-#include <linux/of_batterydata.h>
-#include <linux/msm_bcl.h>
+
 #include <linux/ktime.h>
 #include <linux/kernel.h>
-#endif
 
 #include "oppo_charger.h"
 #include "oppo_gauge.h"
 #include "oppo_vooc.h"
 #include "oppo_short.h"
-
-#ifdef CONFIG_OPPO_EMMC_LOG
-/*Jingchun.Wang@BSP.Kernel.Debug, 2016/12/21,*/
-/*add for emmc log*/
-#include <soc/oppo/oppo_emmclog.h>
-#endif
-
-#include "oppo_short_ic.h"
-
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-extern int oppo_usb_shell_ctrl_switch_gpio_init(struct oppo_chg_chip *chip);
-extern int oppo_usb_switch_gpio_gpio_init(struct oppo_chg_chip *chip);
-#else
-static int oppo_usb_shell_ctrl_switch_gpio_init(struct oppo_chg_chip *chip)
-{
-        return 0;
-}
-
-static int oppo_usb_switch_gpio_gpio_init(struct oppo_chg_chip *chip)
-{
-        return 0;
-}
-#endif
-
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-/* Qiao.Hu@BSP.BaseDrv.CHG.Basic, 2017/12/09, Add for ship mode */
-extern void smbchg_enter_shipmode(struct oppo_chg_chip *chip);
-#if defined(CONFIG_OPPO_CHARGER_MTK6771)
-extern int oppo_ship_gpio_init(struct oppo_chg_chip *chip);
-#endif
-#endif
 
 static struct oppo_chg_chip *g_charger_chip = NULL;
 
@@ -107,38 +57,29 @@ static struct oppo_chg_chip *g_charger_chip = NULL;
 #define OPPO_CHG_UPDATE_INTERVAL        round_jiffies_relative(msecs_to_jiffies(OPPO_CHG_UPDATE_INTERVAL_SEC*1000))
 #define OPPO_CHG_DEFAULT_CHARGING_CURRENT        512
 
-int enable_charger_log = 2;
-int charger_abnormal_log = 0;
-int tbatt_pwroff_enable = 1;
+static int tbatt_pwroff_enable = 1;
 
-/* wenbin.liu@SW.Bsp.Driver, 2016/03/01  Add for log tag*/
-#define charger_xlog_printk(num, fmt, ...) \
-        do { \
-                if (enable_charger_log >= (int)num) { \
-                        printk(KERN_NOTICE pr_fmt("[OPPO_CHG][%s]"fmt), __func__, ##__VA_ARGS__); \
-                } \
-        } while (0)
-
-void (*synaptics_chg_mode_enable)(int enable, int is_fast_charge);    /*enable  0: no   1: slow  3:  quickly charge*/
 void oppo_chg_turn_off_charging(struct oppo_chg_chip *chip);
 void oppo_chg_turn_on_charging(struct oppo_chg_chip *chip);
 static void oppo_chg_variables_init(struct oppo_chg_chip *chip);
 static void oppo_chg_update_work(struct work_struct *work);
+static int oppo_tbatt_power_off_task_init(struct oppo_chg_chip *chip);
 static void oppo_chg_protection_check(struct oppo_chg_chip *chip);
 static void oppo_chg_get_battery_data(struct oppo_chg_chip *chip);
 static void oppo_chg_check_tbatt_status(struct oppo_chg_chip *chip);
 static void oppo_chg_get_chargerid_voltage(struct oppo_chg_chip *chip);
 static void oppo_chg_set_input_current_limit(struct oppo_chg_chip *chip);
 static void oppo_chg_battery_update_status(struct oppo_chg_chip *chip);
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
-static void oppo_save_ui_soc(struct oppo_chg_chip *chip);
-#endif
+static bool save_ui_soc;
 
-#ifdef CONFIG_HAS_EARLYSUSPEND
-static void chg_early_suspend(struct early_suspend *h);
-static void chg_late_resume(struct early_suspend *h);
-#elif CONFIG_FB
+static int __init oppo_save_soc_setup(char *value)
+{
+        return kstrtobool(value, &save_ui_soc) == 0;
+}
+__setup("save_soc=", oppo_save_soc_setup);
+
+#if IS_ENABLED(CONFIG_FB)
 static int fb_notifier_callback(struct notifier_block *nb, unsigned long event, void *data);
 #endif
 
@@ -147,1151 +88,15 @@ static int reset_mcu_delay = 0;
 static bool vbatt_higherthan_4180mv = false;
 static bool vbatt_lowerthan_3300mv = false;
 
-#ifdef CONFIG_OPPO_CHARGER_MTK
-static enum power_supply_property usb_props[] = {
-        POWER_SUPPLY_PROP_ONLINE,
-        POWER_SUPPLY_PROP_OTG_SWITCH,
-        POWER_SUPPLY_PROP_OTG_ONLINE,
-        POWER_SUPPLY_PROP_PRIMAL_PROPERTY,
-};
-
-static int usb_get_property(struct power_supply *psy,
-        enum power_supply_property psp,
-        union power_supply_propval *val)
-{
-        int ret = 0;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-        struct oppo_chg_chip *chip = container_of(psy, struct oppo_chg_chip, usb_psy);
-#else
-        struct oppo_chg_chip *chip = container_of(psy->desc, struct oppo_chg_chip, usb_psd);
-#endif
-
-        if (chip->charger_exist) {
-                if (chip->charger_type == POWER_SUPPLY_TYPE_USB && chip->stop_chg ==1) {
-                        chip->usb_online = true;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-                        chip->usb_psy.type = POWER_SUPPLY_TYPE_USB;
-#else
-                        chip->usb_psd.type = POWER_SUPPLY_TYPE_USB;
-#endif
-                }
-        } else {
-                chip->usb_online = false;
-        }
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_ONLINE:
-                val->intval = chip->usb_online;
-                break;
-        case POWER_SUPPLY_PROP_OTG_SWITCH:
-                val->intval = chip->otg_switch;
-                break;
-        case POWER_SUPPLY_PROP_OTG_ONLINE:
-                val->intval = chip->otg_online;
-                break;
-        case POWER_SUPPLY_PROP_PRIMAL_PROPERTY:
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-                chip->chg_pretype = chip->chg_ops->get_chg_pretype();
-#endif
-                val->intval = chip->chg_pretype;
-                break;
-        default:
-                ret = -EINVAL;
-                break;
-        }
-        return ret;
-}
-
-static int usb_property_is_writeable(struct power_supply *psy,
-        enum power_supply_property psp)
-{
-        switch (psp) {
-        case POWER_SUPPLY_PROP_OTG_SWITCH:
-                return 1;
-        default:
-                break;
-        }
-
-        return 0;
-}
-
-static int usb_set_property(struct power_supply *psy,
-        enum power_supply_property psp,
-        const union power_supply_propval *val)
-{
-        int ret = 0;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-        struct oppo_chg_chip *chip = container_of(psy, struct oppo_chg_chip, usb_psy);
-#else
-        struct oppo_chg_chip *chip = container_of(psy->desc, struct oppo_chg_chip, usb_psd);
-#endif
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_OTG_SWITCH:
-                if (val->intval == 1) {
-                        chip->otg_switch = true;
-                } else {
-                        chip->otg_switch = false;
-                        chip->otg_online = false;
-                }
-                charger_xlog_printk(CHG_LOG_CRTI, "otg_switch: %d\n", chip->otg_switch);
-                break;
-
-        default:
-                ret = -EINVAL;
-                break;
-        }
-        return ret;
-}
-
-static void oppo_chg_usb_psy_init(struct oppo_chg_chip *chip)
-{
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-        chip->usb_psy.name = "usb";
-        chip->usb_psy.type = POWER_SUPPLY_TYPE_USB;
-        chip->usb_psy.properties = usb_props;
-        chip->usb_psy.num_properties = ARRAY_SIZE(usb_props);
-        chip->usb_psy.get_property = usb_get_property;
-        chip->usb_psy.set_property = usb_set_property;
-        chip->usb_psy.property_is_writeable = usb_property_is_writeable;
-#else
-        chip->usb_psd.name = "usb";
-        chip->usb_psd.type = POWER_SUPPLY_TYPE_USB;
-        chip->usb_psd.properties = usb_props;
-        chip->usb_psd.num_properties = ARRAY_SIZE(usb_props);
-        chip->usb_psd.get_property = usb_get_property;
-        chip->usb_psd.set_property = usb_set_property;
-        chip->usb_psd.property_is_writeable = usb_property_is_writeable;
-        chip->usb_cfg.drv_data = chip->dev;
-#endif
-}
-
-static void usb_update(struct oppo_chg_chip *chip)
-{
-        if (chip->charger_exist) {
-                /*if (chip->charger_type==STANDARD_HOST || chip->charger_type==CHARGING_HOST) {*/
-                if (chip->charger_type == POWER_SUPPLY_TYPE_USB) {
-                        chip->usb_online = true;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-                        chip->usb_psy.type = POWER_SUPPLY_TYPE_USB;
-#else
-                        chip->usb_psd.type = POWER_SUPPLY_TYPE_USB;
-#endif
-                }
-        } else {
-                chip->usb_online = false;
-        }
-
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-        power_supply_changed(&chip->usb_psy);
-#else
-        power_supply_changed(chip->usb_psy);
-#endif
-}
-#endif /* CONFIG_OPPO_CHARGER_MTK */
-
-#ifdef CONFIG_OPPO_CHARGER_MTK
-static enum power_supply_property ac_props[] = {
-        POWER_SUPPLY_PROP_ONLINE,
-};
-
-static enum power_supply_property battery_props[] = {
-        POWER_SUPPLY_PROP_STATUS,
-        POWER_SUPPLY_PROP_HEALTH,
-        POWER_SUPPLY_PROP_PRESENT,
-        POWER_SUPPLY_PROP_TECHNOLOGY,
-        POWER_SUPPLY_PROP_CAPACITY,
-        POWER_SUPPLY_PROP_TEMP,
-        POWER_SUPPLY_PROP_VOLTAGE_NOW,
-        POWER_SUPPLY_PROP_CURRENT_NOW,
-        POWER_SUPPLY_PROP_CHARGE_NOW,
-        POWER_SUPPLY_PROP_AUTHENTICATE,
-        POWER_SUPPLY_PROP_CHARGE_TIMEOUT,
-        POWER_SUPPLY_PROP_BATTERY_REQUEST_POWEROFF,
-        POWER_SUPPLY_PROP_CHARGE_TECHNOLOGY,
-        POWER_SUPPLY_PROP_FAST_CHARGE,
-        POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE,        /*add for MMI_CHG_TEST*/
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE,
-#endif
-#if defined(CONFIG_OPPO_CHARGER_MTK6771)
-        POWER_SUPPLY_PROP_CHARGE_COUNTER,
-        POWER_SUPPLY_PROP_CURRENT_MAX,
-#endif
-        POWER_SUPPLY_PROP_BATTERY_FCC,
-        POWER_SUPPLY_PROP_BATTERY_SOH,
-        POWER_SUPPLY_PROP_BATTERY_CC,
-        POWER_SUPPLY_PROP_BATTERY_RM,
-        POWER_SUPPLY_PROP_BATTERY_NOTIFY_CODE,
-        POWER_SUPPLY_PROP_adjust_power,
-        POWER_SUPPLY_PROP_ADAPTER_FW_UPDATE,
-        POWER_SUPPLY_PROP_VOOCCHG_ING,
-#ifdef CONFIG_OPPO_CHECK_CHARGERID_VOLT
-        POWER_SUPPLY_PROP_CHARGERID_VOLT,
-#endif
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        POWER_SUPPLY_PROP_SHIP_MODE,
-#endif
-#ifdef CONFIG_OPPO_CALL_MODE_SUPPORT
-        POWER_SUPPLY_PROP_CALL_MODE,
-#endif
-#ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-#ifdef CONFIG_OPPO_SHORT_USERSPACE
-        POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG,
-        POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG,
-        POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
-        POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED,
-#else
-        POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE,
-        POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE,
-        POWER_SUPPLY_PROP_SHORT_C_BATT_CV_STATUS,
-#endif /*CONFIG_OPPO_SHORT_USERSPACE*/
-#endif
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK
-        POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE,
-        POWER_SUPPLY_PROP_SHORT_C_HW_STATUS,
-#endif
-#ifdef CONFIG_OPPO_SHORT_IC_CHECK
-	POWER_SUPPLY_PROP_SHORT_C_IC_OTP_STATUS,
-	POWER_SUPPLY_PROP_SHORT_C_IC_VOLT_THRESH,
-    POWER_SUPPLY_PROP_SHORT_C_IC_OTP_VALUE,
-#endif
-
-
-};
-
-static int ac_get_property(struct power_supply *psy,
-        enum power_supply_property psp,
-        union power_supply_propval *val)
-{
-        int ret = 0;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-        struct oppo_chg_chip *chip = container_of(psy, struct oppo_chg_chip, ac_psy);
-#else
-        struct oppo_chg_chip *chip = container_of(psy->desc, struct oppo_chg_chip, ac_psd);
-#endif
-
-        if (chip->charger_exist) {
-                if ((chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP) || (oppo_vooc_get_fastchg_started() == true)
-                        || (oppo_vooc_get_fastchg_to_normal() == true) || (oppo_vooc_get_fastchg_to_warm() == true)
-                        || (oppo_vooc_get_adapter_update_status() == ADAPTER_FW_NEED_UPDATE)
-                        || (oppo_vooc_get_btb_temp_over() == true)) {
-                        chip->ac_online = true;
-                } else {
-                        chip->ac_online = false;
-                }
-        } else {
-                if ((oppo_vooc_get_fastchg_started() == true) || (oppo_vooc_get_fastchg_to_normal() == true)
-                        || (oppo_vooc_get_fastchg_to_warm() == true)
-                        || (oppo_vooc_get_adapter_update_status() == ADAPTER_FW_NEED_UPDATE)
-                        || (oppo_vooc_get_btb_temp_over() == true) || chip->mmi_fastchg == 0) {
-                        chip->ac_online = true;
-                } else {
-                        chip->ac_online = false;
-                }
-        }
-        if (chip->ac_online) {
-                charger_xlog_printk(CHG_LOG_CRTI, "chg_exist:%d, ac_online:%d\n", chip->charger_exist, chip->ac_online);
-        }
-        switch (psp) {
-        case POWER_SUPPLY_PROP_ONLINE:
-                val->intval = chip->ac_online;
-                break;
-        default:
-                ret = -EINVAL;
-                break;
-        }
-        return ret;
-}
-
-
-static int battery_property_is_writeable(struct power_supply *psy,
-        enum power_supply_property psp)
-{
-        int rc = 0;
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:
-                rc = 1;
-                break;
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        case POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE:
-                rc = 1;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_SHIP_MODE:
-                rc = 1;
-                break;
-#endif
-#ifdef CONFIG_OPPO_CALL_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_CALL_MODE:
-                rc = 1;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-#ifdef CONFIG_OPPO_SHORT_USERSPACE
-        case POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG:
-        case POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG:
-#else
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
-#endif /*CONFIG_OPPO_SHORT_USERSPACE*/
-                rc = 1;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK
-        case POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE:
-                rc = 1;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_IC_CHECK
-                case POWER_SUPPLY_PROP_SHORT_C_IC_VOLT_THRESH:
-                        rc = 1;
-                        break;
-#endif
-
-        default:
-                rc = 0;
-                break;
-        }
-        return rc;
-}
-
-static int battery_set_property(struct power_supply *psy,
-        enum power_supply_property psp,
-        const union power_supply_propval *val)
-{
-        int ret = 0;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-        struct oppo_chg_chip *chip = container_of(psy, struct oppo_chg_chip, batt_psy);
-#else
-        struct oppo_chg_chip *chip = container_of(psy->desc, struct oppo_chg_chip, battery_psd);
-#endif
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:
-                if (val->intval == 0) {
-                        chip->mmi_chg = 0;
-                        oppo_chg_turn_off_charging(chip);
-                        if (oppo_vooc_get_fastchg_started() == true) {
-                                oppo_chg_set_chargerid_switch_val(0);
-                                oppo_vooc_switch_mode(NORMAL_CHARGER_MODE);
-                                chip->mmi_fastchg = 0;
-                        }
-                } else {
-                        chip->mmi_chg = 1;
-                        if (chip->mmi_fastchg == 0) {
-                                oppo_chg_clear_chargerid_info();
-                        }
-                        chip->mmi_fastchg = 1;
-                        oppo_chg_turn_on_charging(chip);
-                }
-                break;
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        case POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE:
-                if (val->intval == 0) {
-                        chip->stop_chg= 0;
-                } else {
-                        printk("battery_set_property\n");
-                        chip->stop_chg= 1;
-                }
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_SHIP_MODE:
-                chip->enable_shipmode = val->intval;
-                break;
-#endif
-#ifdef CONFIG_OPPO_CALL_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_CALL_MODE:
-                chip->calling_on = val->intval;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-#ifdef CONFIG_OPPO_SHORT_USERSPACE
-		case POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG:
-				printk(KERN_ERR "[OPPO_CHG] [short_c_bat] set limit chg[%d]\n", !!val->intval);
-				chip->short_c_batt.limit_chg = !!val->intval;
-				if (!!val->intval == 0)//for userspace logic
-					chip->short_c_batt.is_switch_on = 0;
-				break;
-
-		case POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG:
-				printk(KERN_ERR "[OPPO_CHG] [short_c_bat] set limit rechg[%d]\n", !!val->intval);
-				chip->short_c_batt.limit_rechg = !!val->intval;
-				break;
-#else
-		case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
-				printk(KERN_ERR "[OPPO_CHG] [short_c_batt]: set update change[%d]\n", val->intval);
-				oppo_short_c_batt_update_change(chip, val->intval);
-				chip->short_c_batt.update_change = val->intval;
-			break;
-
-		case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
-				printk(KERN_ERR "[OPPO_CHG] [short_c_batt]: set in idle[%d]\n", !!val->intval);
-				chip->short_c_batt.in_idle = !!val->intval;
-			break;
-#endif /*CONFIG_OPPO_SHORT_USERSPACE*/
-#endif
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK
-        case POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE:
-                if (g_charger_chip) {
-                        printk(KERN_ERR "[OPPO_CHG] [short_c_hw_check]: set is_feature_hw_on [%d]\n", val->intval);
-                        g_charger_chip->short_c_batt.is_feature_hw_on = val->intval;
-                }
-                break;
-
-/*      case POWER_SUPPLY_PROP_SHORT_C_HW_STATUS: */
-/*              break;                            */   
-#endif
-#ifdef CONFIG_OPPO_SHORT_IC_CHECK
-	case POWER_SUPPLY_PROP_SHORT_C_IC_VOLT_THRESH:
-		if (g_charger_chip) {
-			g_charger_chip->short_c_batt.ic_volt_threshold = val->intval;
-			oppo_short_ic_set_volt_threshold(g_charger_chip);
-			pr_err("%s:[OPPO_CHG][oppo_short_ic],ic_volt_threshold val->intval[%d]\n", __FUNCTION__, val->intval);
-		}
-		break;
-#endif
-        default:
-                ret = -EINVAL;
-                break;
-        }
-        return ret;
-}
-
-static int battery_get_property(struct power_supply *psy,
-        enum power_supply_property psp,
-        union power_supply_propval *val)
-{
-        int ret = 0;
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        struct oppo_chg_chip *chip = container_of(psy, struct oppo_chg_chip, batt_psy);
-#else
-        struct oppo_chg_chip *chip = container_of(psy->desc, struct oppo_chg_chip, battery_psd);
-#endif
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_STATUS:
-                if (oppo_chg_show_vooc_logo_ornot() == 1) {
-                        val->intval = POWER_SUPPLY_STATUS_CHARGING;
-                } else if (!chip->authenticate) {
-                        val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
-                } else {
-                        val->intval = chip->prop_status;
-                }
-                break;
-        case POWER_SUPPLY_PROP_HEALTH:
-                val->intval = oppo_chg_get_prop_batt_health(chip);
-                break;
-        case POWER_SUPPLY_PROP_PRESENT:
-                val->intval = chip->batt_exist;
-                break;
-        case POWER_SUPPLY_PROP_TECHNOLOGY:
-                val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
-                break;
-        case POWER_SUPPLY_PROP_CAPACITY:
-                val->intval = chip->ui_soc;
-                break;
-        case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-#ifdef CONFIG_OPPO_CHARGER_MTK
-                val->intval = chip->batt_volt;
-#else
-                val->intval = chip->batt_volt * 1000;
-#endif
-                break;
-        case POWER_SUPPLY_PROP_CURRENT_NOW:
-                if (oppo_vooc_get_fastchg_started() == true) {
-                        chip->icharging = oppo_gauge_get_prev_batt_current();
-                } else {
-                        chip->icharging = oppo_gauge_get_batt_current();
-                }
-                val->intval = chip->icharging;
-                break;
-        case POWER_SUPPLY_PROP_TEMP:
-                val->intval = chip->temperature;
-                break;
-        case POWER_SUPPLY_PROP_CHARGE_NOW:
-                val->intval = chip->charger_volt;
-                break;
-        case POWER_SUPPLY_PROP_AUTHENTICATE:
-                val->intval = chip->authenticate;
-                break;
-        case POWER_SUPPLY_PROP_CHARGE_TIMEOUT:
-                val->intval = chip->chging_over_time;
-                break;
-        case POWER_SUPPLY_PROP_BATTERY_REQUEST_POWEROFF:
-                val->intval = chip->request_power_off;
-                break;
-        case POWER_SUPPLY_PROP_CHARGE_TECHNOLOGY:
-                val->intval = chip->vooc_project;
-                break;
-        case POWER_SUPPLY_PROP_FAST_CHARGE:
-                val->intval = oppo_chg_show_vooc_logo_ornot();
-#ifdef CONFIG_OPPO_CHARGER_MTK
-                if (val->intval) {
-                        charger_xlog_printk(CHG_LOG_CRTI, "vooc_logo:%d\n", val->intval);
-                }
-#endif
-                break;
-        case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:        /*add for MMI_CHG TEST*/
-                val->intval = chip->mmi_chg;
-                break;
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        case POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE:
-                val->intval = chip->stop_chg;
-                break;
-#endif
-#if defined(CONFIG_OPPO_CHARGER_MTK6771)
-        case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-                val->intval = 50;
-                break;
-        case POWER_SUPPLY_PROP_CURRENT_MAX:
-                val->intval = 2000;
-                break;
-#endif
-        case POWER_SUPPLY_PROP_BATTERY_FCC:
-                val->intval = chip->batt_fcc;
-                break;
-        case POWER_SUPPLY_PROP_BATTERY_SOH:
-                val->intval = chip->batt_soh;
-                break;
-        case POWER_SUPPLY_PROP_BATTERY_CC:
-                val->intval = chip->batt_cc;
-                break;
-        case POWER_SUPPLY_PROP_BATTERY_RM:
-                val->intval = chip->batt_rm;
-                break;
-        case POWER_SUPPLY_PROP_BATTERY_NOTIFY_CODE:
-                val->intval = chip->notify_code;
-                break;
-        case POWER_SUPPLY_PROP_ADAPTER_FW_UPDATE:
-                val->intval = oppo_vooc_get_adapter_update_status();
-                break;
-        case POWER_SUPPLY_PROP_VOOCCHG_ING:
-                val->intval = oppo_vooc_get_fastchg_ing();
-                break;
-#ifdef CONFIG_OPPO_CHECK_CHARGERID_VOLT
-        case POWER_SUPPLY_PROP_CHARGERID_VOLT:
-                val->intval = chip->chargerid_volt;
-                break;
-#endif
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        case POWER_SUPPLY_PROP_adjust_power:
-                val->intval = -1;
-                break;
-#else
-        case POWER_SUPPLY_PROP_FLASH_ACTIVE:
-                val->intval = chip->pmic_spmi.otg_pulse_skip_dis;
-                break;
-        case POWER_SUPPLY_PROP_DP_DM:
-                val->intval = chip->pmic_spmi.pulse_cnt;
-                break;
-        case POWER_SUPPLY_PROP_FLASH_CURRENT_MAX:
-                val->intval = chip->chg_ops->calc_flash_current(chip);
-                break;
-        case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
-                val->intval = chip->pmic_spmi.therm_lvl_sel;
-                break;
-        case POWER_SUPPLY_PROP_INPUT_CURRENT_MAX:
-                val->intval = chip->chg_ops->get_aicl_ma(chip) * 1000;
-                break;
-        case POWER_SUPPLY_PROP_FORCE_TLIM:
-                val->intval = 0;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_SHIP_MODE:
-                val->intval = chip->enable_shipmode;
-                break;
-#endif
-#ifdef CONFIG_OPPO_CALL_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_CALL_MODE:
-                val->intval = chip->calling_on;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-#ifdef CONFIG_OPPO_SHORT_USERSPACE
-        case POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG:
-                val->intval = (int)chip->short_c_batt.limit_chg;
-                break;
-
-        case POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG:
-                val->intval = (int)chip->short_c_batt.limit_rechg;
-                break;
-
-        case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
-                val->intval = chip->limits.iterm_ma;
-                break;
-
-        case POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED:
-                val->intval = 2000;
-                if (chip && chip->chg_ops->get_dyna_aicl_result) {
-                        val->intval = chip->chg_ops->get_dyna_aicl_result(chip);
-                }
-                break;
-#else
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
-                val->intval = chip->short_c_batt.update_change;
-                break;
-
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
-                val->intval = (int)chip->short_c_batt.in_idle;
-                break;
-
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_CV_STATUS:
-                val->intval = (int)oppo_short_c_batt_get_cv_status(chip);
-                break;
-#endif /*CONFIG_OPPO_SHORT_USERSPACE*/
-#endif
-#ifdef CONFIG_OPPO_SHORT_HW_CHECK
-        case POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE:
-                val->intval = chip->short_c_batt.is_feature_hw_on;
-                break;  
-        case POWER_SUPPLY_PROP_SHORT_C_HW_STATUS:
-                val->intval = chip->short_c_batt.shortc_gpio_status;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_IC_CHECK
-	case POWER_SUPPLY_PROP_SHORT_C_IC_OTP_STATUS:
-		if (g_charger_chip) {
-			val->intval = g_charger_chip->short_c_batt.ic_short_otp_st;
-		}
-		break;
-	case POWER_SUPPLY_PROP_SHORT_C_IC_VOLT_THRESH:
-		if (g_charger_chip) {
-			val->intval = g_charger_chip->short_c_batt.ic_volt_threshold;
-		}
-		break;
-	case POWER_SUPPLY_PROP_SHORT_C_IC_OTP_VALUE:
-		if (g_charger_chip) {
-			val->intval = oppo_short_ic_get_otp_error_value(g_charger_chip);
-		}
-		break;
-#endif
-        default:
-                ret = -EINVAL;
-                break;
-        }
-
-        return ret;
-}
-
-static void oppo_chg_ac_psy_init(struct oppo_chg_chip *chip)
-{
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        chip->ac_psy.name = "ac";
-        chip->ac_psy.type = POWER_SUPPLY_TYPE_MAINS;
-        chip->ac_psy.properties = ac_props;
-        chip->ac_psy.num_properties = ARRAY_SIZE(ac_props);
-        chip->ac_psy.get_property = ac_get_property;
-#else
-        chip->ac_psd.name = "ac";
-        chip->ac_psd.type = POWER_SUPPLY_TYPE_MAINS;
-        chip->ac_psd.properties = ac_props;
-        chip->ac_psd.num_properties = ARRAY_SIZE(ac_props);
-        chip->ac_psd.get_property = ac_get_property;
-        chip->ac_cfg.drv_data = chip->dev;
-#endif
-}
-
-static void oppo_chg_batt_psy_init(struct oppo_chg_chip *chip)
-{
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        chip->batt_psy.name = "battery";
-        chip->batt_psy.type = POWER_SUPPLY_TYPE_BATTERY;
-        chip->batt_psy.properties = battery_props;
-        chip->batt_psy.num_properties = ARRAY_SIZE(battery_props);
-        chip->batt_psy.get_property = battery_get_property;
-        chip->batt_psy.set_property = battery_set_property;
-        chip->batt_psy.property_is_writeable = battery_property_is_writeable;
-#else
-        chip->battery_psd.name = "battery";
-        chip->battery_psd.type = POWER_SUPPLY_TYPE_BATTERY;
-        chip->battery_psd.properties = battery_props;
-        chip->battery_psd.num_properties = ARRAY_SIZE(battery_props);
-        chip->battery_psd.get_property = battery_get_property;
-        chip->battery_psd.set_property = battery_set_property;
-        chip->battery_psd.property_is_writeable = battery_property_is_writeable;
-#endif
-}
-
-#else
-
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-static enum power_supply_property ac_props[] = {
-        POWER_SUPPLY_PROP_ONLINE,
-};
-
-static enum power_supply_property battery_props[] = {
-        POWER_SUPPLY_PROP_STATUS,
-        POWER_SUPPLY_PROP_HEALTH,
-        POWER_SUPPLY_PROP_PRESENT,
-        POWER_SUPPLY_PROP_TECHNOLOGY,
-        POWER_SUPPLY_PROP_CAPACITY,
-        POWER_SUPPLY_PROP_TEMP,
-        POWER_SUPPLY_PROP_VOLTAGE_NOW,
-        POWER_SUPPLY_PROP_CURRENT_NOW,
-        POWER_SUPPLY_PROP_CHARGE_NOW,
-        POWER_SUPPLY_PROP_AUTHENTICATE,
-        POWER_SUPPLY_PROP_CHARGE_TIMEOUT,
-        POWER_SUPPLY_PROP_BATTERY_REQUEST_POWEROFF,
-        POWER_SUPPLY_PROP_CHARGE_TECHNOLOGY,
-        POWER_SUPPLY_PROP_FAST_CHARGE,  
-        POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE,  //add for MMI_CHG_TEST
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE,
-#endif
-        POWER_SUPPLY_PROP_BATTERY_FCC,
-        POWER_SUPPLY_PROP_BATTERY_SOH,
-        POWER_SUPPLY_PROP_BATTERY_CC,
-        POWER_SUPPLY_PROP_BATTERY_RM,
-        POWER_SUPPLY_PROP_BATTERY_NOTIFY_CODE,
-        POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL,
-        POWER_SUPPLY_PROP_FLASH_CURRENT_MAX,
-        POWER_SUPPLY_PROP_INPUT_CURRENT_MAX,
-        POWER_SUPPLY_PROP_FLASH_ACTIVE,
-        POWER_SUPPLY_PROP_DP_DM,
-        POWER_SUPPLY_PROP_FORCE_TLIM,   
-
-        POWER_SUPPLY_PROP_ADAPTER_FW_UPDATE,
-        POWER_SUPPLY_PROP_VOOCCHG_ING,
-#ifdef CONFIG_OPPO_CHECK_CHARGERID_VOLT
-        POWER_SUPPLY_PROP_CHARGERID_VOLT,
-#endif
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        POWER_SUPPLY_PROP_SHIP_MODE,
-#endif
-#ifdef CONFIG_OPPO_CALL_MODE_SUPPORT
-        POWER_SUPPLY_PROP_CALL_MODE,
-#endif
-#ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-#ifdef CONFIG_OPPO_SHORT_USERSPACE
-        POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG,
-        POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG,
-        POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
-        POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED,
-#else
-        POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE,
-        POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE,
-        POWER_SUPPLY_PROP_SHORT_C_BATT_CV_STATUS,
-#endif /*CONFIG_OPPO_SHORT_USERSPACE*/
-#endif
-};
-
-static int ac_get_property(struct power_supply *psy,
-        enum power_supply_property psp,
-        union power_supply_propval *val)
-{
-        int ret = 0;
-        struct oppo_chg_chip *chip = container_of(psy, struct oppo_chg_chip, ac_psy);
-
-        if (chip->charger_exist) {
-                if ((chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP) || (oppo_vooc_get_fastchg_started() == true)
-                        || (oppo_vooc_get_fastchg_to_normal() == true) || (oppo_vooc_get_fastchg_to_warm() == true)
-                        || (oppo_vooc_get_adapter_update_status() == ADAPTER_FW_NEED_UPDATE)
-                        || (oppo_vooc_get_btb_temp_over() == true)) {
-                        chip->ac_online = true;
-                } else {
-                        chip->ac_online = false;
-                }
-        } else {
-                if((oppo_vooc_get_fastchg_started() == true) || (oppo_vooc_get_fastchg_to_normal() == true)
-                        || (oppo_vooc_get_fastchg_to_warm() == true)
-                        || (oppo_vooc_get_adapter_update_status() == ADAPTER_FW_NEED_UPDATE)
-                        || (oppo_vooc_get_btb_temp_over() == true) || chip->mmi_fastchg == 0) {
-                        chip->ac_online = true;
-                } else {
-                        chip->ac_online = false;
-                }
-        }
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_ONLINE:
-                        val->intval = chip->ac_online;
-                break;
-        default:
-                        ret = -EINVAL;
-                break;
-        }
-        return ret;
-}
-
-
-static int battery_property_is_writeable(struct power_supply *psy,
-        enum power_supply_property psp)
-{
-        int rc = 0;
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:
-                rc = 1;
-                break;
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        case POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE:
-                rc = 1;
-                break;
-#endif
-        case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
-        case POWER_SUPPLY_PROP_DP_DM:
-        case POWER_SUPPLY_PROP_FLASH_ACTIVE:
-        case POWER_SUPPLY_PROP_FORCE_TLIM:
-/*      case POWER_SUPPLY_PROP_RERUN_AICL: */
-                rc = 1;
-                break;
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_SHIP_MODE:
-                rc = 1;
-                break;
-#endif
-#ifdef CONFIG_OPPO_CALL_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_CALL_MODE:
-                rc = 1;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-#ifdef CONFIG_OPPO_SHORT_USERSPACE
-        case POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG:
-        case POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG:
-#else
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
-#endif /*CONFIG_OPPO_SHORT_USERSPACE*/
-                rc = 1;
-                break;
-#endif
-        default:
-                rc = 0;
-                break;
-        }
-        return rc;
-}
-
-static int battery_set_property(struct power_supply *psy,
-        enum power_supply_property psp,
-        const union power_supply_propval *val)
-{
-        int ret = 0;
-        struct oppo_chg_chip *chip = container_of(psy, struct oppo_chg_chip, batt_psy);
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:
-                if (val->intval == 0) {
-                        chip->mmi_chg = 0;
-                        oppo_chg_turn_off_charging(chip);
-                        if (oppo_vooc_get_fastchg_started() == true){
-                                oppo_chg_set_chargerid_switch_val(0);
-                                oppo_vooc_switch_mode(NORMAL_CHARGER_MODE);
-                                chip->mmi_fastchg = 0;
-                        }
-                } else {
-                        chip->mmi_chg = 1;
-                        if (chip->mmi_fastchg == 0) {
-                                oppo_chg_clear_chargerid_info();
-                        }
-                        chip->mmi_fastchg = 1;
-                        oppo_chg_turn_on_charging(chip);
-                }
-                break;
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        case POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE:
-                if (val->intval == 0) {
-                        chip->stop_chg= 0;
-                } else {
-                        printk("battery_set_property\n");
-                        chip->stop_chg= 1;
-                }
-                break;
-#endif
-        case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
-                chip->chg_ops->set_system_temp_level(chip, val->intval);
-                break;
-        case POWER_SUPPLY_PROP_FLASH_ACTIVE:
-                ret = chip->chg_ops->otg_pulse_skip_disable(chip,
-                                REASON_FLASH_ENABLED, val->intval);
-                break;
-        case POWER_SUPPLY_PROP_FORCE_TLIM:
-                ret = chip->chg_ops->tlim_en(chip, val->intval);
-                break;
-        case POWER_SUPPLY_PROP_DP_DM:
-                ret = chip->chg_ops->set_dp_dm(chip, val->intval);
-                break;
-
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_SHIP_MODE:
-                chip->enable_shipmode = val->intval;
-                break;
-#endif
-#ifdef CONFIG_OPPO_CALL_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_CALL_MODE:
-                chip->calling_on = val->intval;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-#ifdef CONFIG_OPPO_SHORT_USERSPACE
-		case POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG:
-				printk(KERN_ERR "[OPPO_CHG] [short_c_bat] set limit chg[%d]\n", !!val->intval);
-				chip->short_c_batt.limit_chg = !!val->intval;
-				if (!!val->intval == 0)//for userspace logic
-					chip->short_c_batt.is_switch_on = 0;
-				break;
-
-		case POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG:
-				printk(KERN_ERR "[OPPO_CHG] [short_c_bat] set limit rechg[%d]\n", !!val->intval);
-				chip->short_c_batt.limit_rechg = !!val->intval;
-				break;
-#else
-		case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
-				printk(KERN_ERR "[OPPO_CHG] [short_c_batt]: set update change[%d]\n", val->intval);
-				oppo_short_c_batt_update_change(chip, val->intval);
-				chip->short_c_batt.update_change = val->intval;
-			break;
-
-		case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
-				printk(KERN_ERR "[OPPO_CHG] [short_c_batt]: set in idle[%d]\n", !!val->intval);
-				chip->short_c_batt.in_idle = !!val->intval;
-			break;
-#endif /*CONFIG_OPPO_SHORT_USERSPACE*/
-#endif
-
-        default:
-                ret = -EINVAL;
-                break;
-        }
-        return ret;
-}
-
-static int battery_get_property(struct power_supply *psy,
-        enum power_supply_property psp,
-        union power_supply_propval *val)
-{
-        int ret = 0;
-        #if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        struct oppo_chg_chip *chip = container_of(psy, struct oppo_chg_chip, batt_psy);
-        #else
-        struct oppo_chg_chip *chip = container_of(psy->desc, struct oppo_chg_chip, battery_psd);
-        #endif
-
-        switch (psp) {
-        case POWER_SUPPLY_PROP_STATUS:
-#if 0
-        if(oppo_vooc_get_fastchg_started() == true || oppo_vooc_get_adapter_update_status() == ADAPTER_FW_NEED_UPDATE) {
-                val->intval = POWER_SUPPLY_STATUS_CHARGING;
-        }
-#else
-        if(oppo_chg_show_vooc_logo_ornot() == 1) {
-                val->intval = POWER_SUPPLY_STATUS_CHARGING;
-        }
-#endif
-        else if (!chip->authenticate) {
-                val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
-        } else {
-                val->intval = chip->prop_status;
-        }
-                break;
-        case POWER_SUPPLY_PROP_HEALTH:
-                val->intval = oppo_chg_get_prop_batt_health(chip);
-                break;
-        case POWER_SUPPLY_PROP_PRESENT:
-                val->intval = chip->batt_exist;
-                break;
-        case POWER_SUPPLY_PROP_TECHNOLOGY:
-                val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
-                break;
-        case POWER_SUPPLY_PROP_CAPACITY:
-                val->intval = chip->ui_soc;
-                break;
-        case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-                val->intval = chip->batt_volt * 1000;
-                break;
-        case POWER_SUPPLY_PROP_CURRENT_NOW:
-                if (oppo_vooc_get_fastchg_started() == true) {
-                        chip->icharging = oppo_gauge_get_prev_batt_current();
-                } else {
-                        chip->icharging = oppo_gauge_get_batt_current();
-                }
-                val->intval = chip->icharging;
-                break;
-        case POWER_SUPPLY_PROP_TEMP:
-                val->intval = chip->temperature;
-                break;
-        case POWER_SUPPLY_PROP_CHARGE_NOW:
-                val->intval = chip->charger_volt;
-                break;
-
-        case POWER_SUPPLY_PROP_AUTHENTICATE:
-                val->intval = chip->authenticate;
-                break;
-        case POWER_SUPPLY_PROP_CHARGE_TIMEOUT:
-                val->intval = chip->chging_over_time;
-                break;
-        case POWER_SUPPLY_PROP_BATTERY_REQUEST_POWEROFF:
-                val->intval = chip->request_power_off;
-                break;
-        case POWER_SUPPLY_PROP_CHARGE_TECHNOLOGY:
-                val->intval = chip->vooc_project;
-                break;
-        case POWER_SUPPLY_PROP_FAST_CHARGE:
-                val->intval = oppo_chg_show_vooc_logo_ornot();
-                break;
-        case POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE:     /* add for MMI_CHG TEST */
-                val->intval = chip->mmi_chg;
-                break;
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        case POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE:
-        val->intval = chip->stop_chg;
-        break;
-#endif
-        case POWER_SUPPLY_PROP_BATTERY_FCC:
-                val->intval = chip->batt_fcc;
-        break;
-        case POWER_SUPPLY_PROP_BATTERY_SOH:
-                val->intval = chip->batt_soh;
-        break;
-        case POWER_SUPPLY_PROP_BATTERY_CC:
-                val->intval = chip->batt_cc;
-        break;
-        case POWER_SUPPLY_PROP_BATTERY_RM:
-                val->intval = chip->batt_rm;
-        break;
-        case POWER_SUPPLY_PROP_BATTERY_NOTIFY_CODE:
-                val->intval = chip->notify_code;
-        break;
-        case POWER_SUPPLY_PROP_ADAPTER_FW_UPDATE:
-                val->intval = oppo_vooc_get_adapter_update_status();
-                break;
-        case POWER_SUPPLY_PROP_VOOCCHG_ING:
-                val->intval = oppo_vooc_get_fastchg_ing();
-                break;
-#ifdef CONFIG_OPPO_CHECK_CHARGERID_VOLT
-        case POWER_SUPPLY_PROP_CHARGERID_VOLT:
-                val->intval = chip->chargerid_volt;
-                break;
-#endif
-        case POWER_SUPPLY_PROP_FLASH_ACTIVE:
-                val->intval = chip->pmic_spmi.otg_pulse_skip_dis;
-                break;
-        case POWER_SUPPLY_PROP_DP_DM:
-                val->intval = chip->pmic_spmi.pulse_cnt;
-                break;
-        case POWER_SUPPLY_PROP_FLASH_CURRENT_MAX:
-                val->intval = chip->chg_ops->calc_flash_current(chip);
-                break;
-        case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
-                val->intval = chip->pmic_spmi.therm_lvl_sel;
-                break;
-        case POWER_SUPPLY_PROP_INPUT_CURRENT_MAX:
-                val->intval = chip->chg_ops->get_aicl_ma(chip) * 1000;
-                break;
-        case POWER_SUPPLY_PROP_FORCE_TLIM:
-                val->intval = 0;
-                break;
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_SHIP_MODE:
-                val->intval = chip->enable_shipmode;
-                break;
-#endif
-#ifdef CONFIG_OPPO_CALL_MODE_SUPPORT
-        case POWER_SUPPLY_PROP_CALL_MODE:
-                val->intval = chip->calling_on;
-                break;
-#endif
-#ifdef CONFIG_OPPO_SHORT_C_BATT_CHECK
-#ifdef CONFIG_OPPO_SHORT_USERSPACE
-        case POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG:
-                val->intval = (int)chip->short_c_batt.limit_chg;
-                break;
-
-        case POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG:
-                val->intval = (int)chip->short_c_batt.limit_rechg;
-                break;
-
-        case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
-                val->intval = chip->limits.iterm_ma;
-                break;
-
-        case POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED:
-                val->intval = 2000;
-                if (chip && chip->chg_ops->get_dyna_aicl_result) {
-                        val->intval = chip->chg_ops->get_dyna_aicl_result(chip);
-                }
-                break;
-#else
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE:
-                val->intval = chip->short_c_batt.update_change;
-                break;
-
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE:
-                val->intval = (int)chip->short_c_batt.in_idle;
-                break;
-
-        case POWER_SUPPLY_PROP_SHORT_C_BATT_CV_STATUS:
-                val->intval = (int)oppo_short_c_batt_get_cv_status(chip);
-                break;
-#endif /*CONFIG_OPPO_SHORT_USERSPACE*/
-#endif
-
-        default:
-                ret = -EINVAL;
-                break;
-        }
-
-        return ret;
-}
-
-static void oppo_chg_ac_psy_init(struct oppo_chg_chip *chip)
-{
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        chip->ac_psy.name = "ac";
-        chip->ac_psy.type = POWER_SUPPLY_TYPE_MAINS;
-        chip->ac_psy.properties = ac_props;
-        chip->ac_psy.num_properties = ARRAY_SIZE(ac_props);
-        chip->ac_psy.get_property = ac_get_property;
-#else
-        chip->ac_psd.name = "ac";
-        chip->ac_psd.type = POWER_SUPPLY_TYPE_MAINS;
-        chip->ac_psd.properties = ac_props;
-        chip->ac_psd.num_properties = ARRAY_SIZE(ac_props);
-        chip->ac_psd.get_property = ac_get_property;
-        chip->ac_cfg.drv_data = chip->dev;
-#endif
-}
-
-static void oppo_chg_batt_psy_init(struct oppo_chg_chip *chip)
-{
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        chip->batt_psy.name = "battery";
-        chip->batt_psy.type = POWER_SUPPLY_TYPE_BATTERY;
-        chip->batt_psy.properties = battery_props;
-        chip->batt_psy.num_properties = ARRAY_SIZE(battery_props);
-        chip->batt_psy.get_property = battery_get_property;
-        chip->batt_psy.set_property = battery_set_property;
-        chip->batt_psy.property_is_writeable = battery_property_is_writeable;
-#else
-        chip->battery_psd.name = "battery";
-        chip->battery_psd.type = POWER_SUPPLY_TYPE_BATTERY;
-        chip->battery_psd.properties = battery_props;
-        chip->battery_psd.num_properties = ARRAY_SIZE(battery_props);
-        chip->battery_psd.get_property = battery_get_property;
-        chip->battery_psd.set_property = battery_set_property;
-        chip->battery_psd.property_is_writeable = battery_property_is_writeable;
-#endif
-        chip->pmic_spmi.previous_soc = -EINVAL;
-        chip->batt_psy.external_power_changed = oppo_chg_external_power_changed;
-}
-#endif
-#endif
-
 static ssize_t proc_tbatt_pwroff_write(struct file *filp, const char __user *buf, size_t len, loff_t *data)
 {
         char buffer[2] = {0};
 
-        if (len > 2) {
+        if (!len || len > sizeof(buffer)) {
             return -EFAULT;
         }
 
-        if (copy_from_user(buffer, buf, 2)) {
+        if (copy_from_user(buffer, buf, len)) {
             chg_err("%s:  error.\n", __func__);
             return -EFAULT;
         }
@@ -1347,73 +152,12 @@ static int init_proc_tbatt_pwroff(void)
         return 0;
 }
 
-static ssize_t chg_log_write(struct file *filp, const char __user *buff, size_t len, loff_t *data)
-{
-        char write_data[32] = {0};
-
-        if (copy_from_user(&write_data, buff, len)) {
-                chg_err("bat_log_write error.\n");
-                return -EFAULT;
-        }
-
-        if (write_data[0] == '1') {
-                charger_xlog_printk(CHG_LOG_CRTI, "enable battery driver log system\n");
-                enable_charger_log = 1;
-        } else if ((write_data[0] >= '2') &&(write_data[0] <= '9')) {
-                charger_xlog_printk(CHG_LOG_CRTI, "enable battery driver log system:2\n");
-                enable_charger_log = 2;
-        } else {
-                charger_xlog_printk(CHG_LOG_CRTI, "Disable battery driver log system\n");
-                enable_charger_log = 0;
-        }
-
-        return len;
-}
-static ssize_t chg_log_read(struct file *filp, char __user *buff, size_t count, loff_t *off)
-{
-        char page[256] = {0};
-        char read_data[32] = {0};
-        int len = 0;
-
-        if (enable_charger_log == 1) {
-                read_data[0] = '1';
-        } else if (enable_charger_log == 2) {
-                read_data[0] = '2';
-        } else {
-                read_data[0] = '0';
-        }
-        len = sprintf(page, "%s", read_data);
-        if (len > *off) {
-                len -= *off;
-        } else {
-                len = 0;
-        }
-        if (copy_to_user(buff, page, (len < count ? len : count))) {
-                return -EFAULT;
-        }
-        *off += len < count ? len : count;
-        return (len < count ? len : count);
-}
-
-static const struct file_operations chg_log_proc_fops = {
-        .write = chg_log_write,
-        .read = chg_log_read,
-};
-
-static int init_proc_chg_log(void)
-{
-        struct proc_dir_entry *p = NULL;
-
-        p = proc_create("charger_log", 0664, NULL, &chg_log_proc_fops);
-        if (!p) {
-                chg_err("proc_create chg_log_proc_fops fail!\n");
-        }
-        return 0;
-}
-
 static ssize_t chg_cycle_write(struct file *file, const char __user *buff, size_t count, loff_t *ppos)
 {
-        char proc_chg_cycle_data[16];
+        char proc_chg_cycle_data[16] = {};
+
+        if (!count || count >= sizeof(proc_chg_cycle_data))
+                return -EINVAL;
 
         if (copy_from_user(&proc_chg_cycle_data, buff, count)) {
                 chg_err("chg_cycle_write error.\n");
@@ -1421,13 +165,13 @@ static ssize_t chg_cycle_write(struct file *file, const char __user *buff, size_
         }
 
         if (strncmp(proc_chg_cycle_data, "en808", 5) == 0) {
-                charger_xlog_printk(CHG_LOG_CRTI, "allow charging.\n");
+                pr_debug("allow charging.\n");
                 g_charger_chip->chg_ops->charger_unsuspend(g_charger_chip);
                 g_charger_chip->chg_ops->charging_enable(g_charger_chip);
                 g_charger_chip->mmi_chg = 1;
                 g_charger_chip->stop_chg= 1;
         } else if (strncmp(proc_chg_cycle_data, "dis808", 6) == 0) {
-                charger_xlog_printk(CHG_LOG_CRTI, "not allow charging.\n");
+                pr_debug("not allow charging.\n");
                 g_charger_chip->chg_ops->charging_disable(g_charger_chip);
                 g_charger_chip->chg_ops->charger_suspend(g_charger_chip);
                 g_charger_chip->mmi_chg = 0;
@@ -1446,72 +190,10 @@ static const struct file_operations chg_cycle_proc_fops = {
 
 static void init_proc_chg_cycle(void)
 {
-        if (!proc_create("charger_cycle", S_IWUSR | S_IWGRP | S_IWOTH, NULL, &chg_cycle_proc_fops)) {
+        if (!proc_create("charger_cycle", S_IWUSR | S_IWGRP, NULL, &chg_cycle_proc_fops)) {
                 chg_err("proc_create chg_cycle_proc_fops fail!\n");
         }
 }
-static ssize_t critical_log_read(struct file *filp, char __user *buff, size_t count, loff_t *off)
-{
-        char page[256] = {0};
-        char read_data[32] = {0};
-        int len = 0;
-/*        itoa(charger_abnormal_log, read_data, 10);*/
-/*        sprintf(read_data,"%s",charger_abnormal_log);*/
-        if (charger_abnormal_log >= 10) {
-                charger_abnormal_log = 10;
-        }
-        read_data[0] = '0' + charger_abnormal_log % 10;
-        len = sprintf(page, "%s", read_data);
-        if (len > *off) {
-                len -= *off;
-        } else {
-                len = 0;
-        }
-        if (copy_to_user(buff, page, (len < count ? len : count))) {
-                return -EFAULT;
-        }
-        *off += len < count ? len : count;
-        return (len < count ? len : count);
-}
-
-static ssize_t critical_log_write(struct file *filp, const char __user *buff, size_t len, loff_t *data)
-{
-        char write_data[32] = {0};
-        int critical_log = 0;
-        if (copy_from_user(&write_data, buff, len)) {
-                pr_err("bat_log_write error.\n");
-                return -EFAULT;
-        }
-/*        critical_log = atoi(write_data);*/
-/*        sprintf(critical_log,"%d",(void *)write_data);*/
-        write_data[len] = '\0';
-        if (write_data[len - 1] == '\n') {
-                write_data[len - 1] = '\0';
-        }
-        critical_log = (int)simple_strtoul(write_data, NULL, 10);
-/*        pr_err("%s:data=%s,critical_log=%d\n",__func__,write_data,critical_log);*/
-        if (critical_log > 256) {
-                critical_log = 256;
-        }
-        charger_abnormal_log = critical_log;
-
-        return len;
-}
-
-static const struct file_operations chg_critical_log_proc_fops = {
-        .write = critical_log_write,
-        .read = critical_log_read,
-};
-static void init_proc_critical_log(void)
-{
-        struct proc_dir_entry *p = NULL;
-
-        p = proc_create("charger_critical_log", 0664, NULL, &chg_critical_log_proc_fops);
-        if (!p) {
-                pr_err("proc_create chg_critical_log_proc_fops fail!\n");
-        }
-}
-
 #ifdef CONFIG_OPPO_RTC_DET_SUPPORT
 /* wenbin.liu add for det rtc reset */
 static ssize_t rtc_reset_read(struct file *filp, char __user *buff, size_t count, loff_t *off)
@@ -1543,7 +225,6 @@ static ssize_t rtc_reset_read(struct file *filp, char __user *buff, size_t count
         return (len < count ? len : count);
 }
 
-
 static const struct file_operations rtc_reset_det_fops = {
         .read = rtc_reset_read,
 };
@@ -1557,7 +238,6 @@ static void init_proc_rtc_det(void)
                 pr_err("proc_create rtc_reset_det_fops fail!\n");
         }
 }
-
 
 static ssize_t vbat_low_read(struct file *filp, char __user *buff, size_t count, loff_t *off)
 {
@@ -1574,7 +254,7 @@ static ssize_t vbat_low_read(struct file *filp, char __user *buff, size_t count,
         }
 
         read_data[0] = '0' + rc % 10;
-        len = sprintf(page,"%s",read_data); 
+        len = sprintf(page,"%s",read_data);
         if (len > *off) {
                 len -= *off;
         } else {
@@ -1584,9 +264,8 @@ static ssize_t vbat_low_read(struct file *filp, char __user *buff, size_t count,
                 return -EFAULT;
         }
         *off += len < count ? len : count;
-        return (len < count ? len : count); 
+        return (len < count ? len : count);
 }
-
 
 static const struct file_operations vbat_low_det_fops = {
         .read = vbat_low_read,
@@ -1620,17 +299,14 @@ static int charging_limit_time_open(struct inode *inode, struct file *file)
 static ssize_t charging_limit_time_write(struct file *filp, const char __user *buff, size_t len, loff_t *data)
 {
         int limit_time;
-        char temp[16];
-        if (copy_from_user(temp, buff, len)) {
-                pr_err("charging_limit_time_write error.\n");
-                return -EFAULT;
-        }
+        int rc = kstrtoint_from_user(buff, len, 10, &limit_time);
 
-        sscanf(temp, "%d", &limit_time);
+        if (rc)
+                return rc;
 
         if (g_charger_chip) {
                 g_charger_chip->limits.max_chg_time_sec = limit_time;
-                printk(KERN_EMERG"charging_feature:max_chg_time_sec = %d\n", g_charger_chip->limits.max_chg_time_sec);
+                pr_debug("charging_feature:max_chg_time_sec = %d\n", g_charger_chip->limits.max_chg_time_sec);
         }
 
         return len;
@@ -1640,6 +316,8 @@ static const struct file_operations charging_limit_time_fops = {
         .open = charging_limit_time_open,
         .write = charging_limit_time_write,
         .read = seq_read,
+        .llseek = seq_lseek,
+        .release = single_release,
 };
 static int charging_limit_current_show(struct seq_file *seq_filp, void *v)
 {
@@ -1656,16 +334,16 @@ static int charging_limit_current_open(struct inode *inode, struct file *file)
 static ssize_t charging_limit_current_write(struct file *filp, const char __user *buff, size_t len, loff_t *data)
 {
         int limit_current;
-        char temp[16];
-        if (copy_from_user(temp, buff, len)) {
-                pr_err("charging_limit_time_write error.\n");
-                return -EFAULT;
-        }
-        sscanf(temp, "%d", &limit_current);
+        int rc = kstrtoint_from_user(buff, len, 10, &limit_current);
 
-        if (g_charger_chip && (limit_current <= OPCHG_INPUT_CURRENT_LIMIT_LED_MA)) {
+        if (rc)
+                return rc;
+
+        if (limit_current < 0 || limit_current > OPCHG_INPUT_CURRENT_LIMIT_LED_MA)
+                return -EINVAL;
+        if (g_charger_chip) {
                 g_charger_chip->limits.input_current_led_ma = limit_current;
-                printk(KERN_EMERG"charging_feature:input_current_led_ma = %d\n", g_charger_chip->limits.input_current_led_ma);
+                pr_debug("charging_feature:input_current_led_ma = %d\n", g_charger_chip->limits.input_current_led_ma);
         }
         return len;
 }
@@ -1674,6 +352,8 @@ static const struct file_operations charging_limit_current_fops = {
         .open = charging_limit_current_open,
         .write = charging_limit_current_write,
         .read = seq_read,
+        .llseek = seq_lseek,
+        .release = single_release,
 };
 
 static void init_proc_charging_feature(void)
@@ -1696,11 +376,11 @@ static void mmi_adapter_in_work_func(struct work_struct *work)
         struct delayed_work *dwork = to_delayed_work(work);
         struct oppo_chg_chip *chip = container_of(dwork, struct oppo_chg_chip, mmi_adapter_in_work);
         chip->mmi_fastchg = 1;
-        charger_xlog_printk(CHG_LOG_CRTI, "  mmi_fastchg\n");
+        pr_debug("  mmi_fastchg\n");
 }
 static void oppo_mmi_fastchg_in(struct oppo_chg_chip *chip)
 {
-        charger_xlog_printk(CHG_LOG_CRTI, "  call\n");
+        pr_debug("  call\n");
         schedule_delayed_work(&chip->mmi_adapter_in_work,
                                 round_jiffies_relative(msecs_to_jiffies(2000)));
 }
@@ -1713,128 +393,27 @@ static void short_check_fast_to_normal_work_func(struct work_struct *work)
 }
 void oppo_short_check_fast_to_normal(struct oppo_chg_chip *chip)
 {
-        charger_xlog_printk(CHG_LOG_CRTI, "  call\n");
+        pr_debug("  call\n");
         chip->short_check_fast_to_normal_flag = 1;
         schedule_delayed_work(&chip->short_check_fast_to_normal_work,
                                 round_jiffies_relative(msecs_to_jiffies(2000)));
 }
-#if defined(CONFIG_OPPO_CHARGER_MTK6771)
-int get_oppo_short_check_fast_to_normal(void)
-{
-    if (!g_charger_chip) {
-            return 0;
-    } else {
-            return g_charger_chip->short_check_fast_to_normal_flag;
-    }
-
-}
-int oppo_get_prop_status(void)
-{
-        if (!g_charger_chip) {
-                return 0;
-        } else {
-                return g_charger_chip->prop_status;
-        }
-}
-
-#endif
-enum hrtimer_restart usb_enum_timerout_interrupt (struct hrtimer *timer)
-{
-        if(g_charger_chip == NULL){
-                chg_debug(" call\n");
-                return HRTIMER_NORESTART;
-        }
-        if(g_charger_chip->usb_enum_type == USB_ENUM_DEFAULT) {
-                g_charger_chip->usb_enum_type = USB_ENUM_TIMEOUT;
-                g_charger_chip->charger_type = POWER_SUPPLY_TYPE_USB_DCP;
-                chg_debug(" call,usb_enum\n");
-                oppo_chg_wake_update_work();
-        }
-        else {
-                chg_debug(" usb_enum timerout,enum_type:%d\n", g_charger_chip->usb_enum_type);
-        }
-        return HRTIMER_NORESTART;
-}
-void usb_enum_timer_init(void)
-{
-        if(g_charger_chip == NULL){
-                chg_debug(" call\n");
-                return ;
-        }
-        hrtimer_init(&g_charger_chip->usb_enum_hrtimer, CLOCK_MONOTONIC,HRTIMER_MODE_REL); 
-        g_charger_chip->usb_enum_hrtimer.function = usb_enum_timerout_interrupt;
-}
-
-enum hrtimer_restart usb_distinguish_timerout_interrupt (struct hrtimer *timer)
-{
-        if(g_charger_chip == NULL){
-                chg_debug(" call\n");
-                return 0;
-        }
-        printk("usb_distinguish_timerout_interrupt\n");
-        g_charger_chip->charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
-        printk("g_charger_chip->charger_type =%d\n",g_charger_chip->charger_type);
-        g_charger_chip->hrtimer_flag = 1;
-        oppo_chg_wake_update_work();
-        return 0;
-}
-void usb_distinguish_timer_init(void)
-{
-        if(g_charger_chip == NULL){
-                chg_debug(" call\n");
-                return ;
-        }
-        hrtimer_init(&g_charger_chip->usb_distinguish_hrtimer, CLOCK_MONOTONIC,HRTIMER_MODE_REL);
-        g_charger_chip->usb_distinguish_hrtimer.function = usb_distinguish_timerout_interrupt;
-}
-#if defined(CONFIG_OPPO_CHARGER_MTK6771)
-int oppo_cancel_usb_distinguish_timerout_interrupt(void)
-{
-        if(g_charger_chip == NULL){
-                chg_debug(" call\n");
-                return -1;
-        }
-        if (g_charger_chip->usb_enum_enable) {
-                hrtimer_cancel(&g_charger_chip->usb_distinguish_hrtimer);
-                g_charger_chip->hrtimer_flag = 0;
-        }
-        return 0;
-}
-#endif
-
 static void oppo_chg_awake_init(struct oppo_chg_chip *chip)
 {
         if (!chip)
                 return;
 
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
-        wake_lock_init(&chip->suspend_lock, WAKE_LOCK_SUSPEND, "battery suspend wakelock");
-#else
-        chip->suspend_ws = wakeup_source_register("battery suspend wakelock");
-#endif
+        chip->suspend_ws = wakeup_source_register(chip->dev, "battery suspend wakelock");
 }
 
 static void oppo_chg_set_awake(struct oppo_chg_chip *chip, bool awake)
 {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0))
         static bool pm_flag = false;
 
-        if (!chip->suspend_ws) {
-                return;
-        }
-#endif
-
-        if (!chip) {
+        if (!chip || !chip->suspend_ws) {
                 return;
         }
 
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
-        if (awake) {
-                wake_lock(&chip->suspend_lock);
-        } else {
-                wake_unlock(&chip->suspend_lock);
-        }
-#else
         if (awake && !pm_flag) {
                 pm_flag = true;
                 __pm_stay_awake(chip->suspend_ws);
@@ -1842,182 +421,54 @@ static void oppo_chg_set_awake(struct oppo_chg_chip *chip, bool awake)
                 __pm_relax(chip->suspend_ws);
                 pm_flag = false;
         }
-#endif
 }
 
-static int __ref shortc_thread_main(void *data)
-{
-        struct oppo_chg_chip *chip = data;
-        struct cred *new;
-        int rc = 0;
-
-        new = prepare_creds();
-                if (!new) {
-                chg_err("init err\n");
-                                rc = -1;
-                                return rc;
-        }
-        new->fsuid = new->euid = KUIDT_INIT(1000);
-        commit_creds(new);
-
-        while (!kthread_should_stop()) {
-                set_current_state(TASK_RUNNING);
-                oppo_chg_short_c_battery_check(chip);
-                set_current_state(TASK_UNINTERRUPTIBLE);
-                schedule();
-        }
-        return rc;
-}
 int oppo_chg_init(struct oppo_chg_chip *chip)
 {
-        int rc = 0;
-        char *thread_name = "shortc_thread";
+        int rc;
 
-#ifndef CONFIG_OPPO_CHARGER_MTK
-        struct power_supply *usb_psy;
-#endif
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-#ifndef CONFIG_OPPO_CHARGER_MTK
-        struct power_supply *batt_psy;
-        struct power_supply *ac_psy;
-#endif
-#endif
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        struct power_supply_desc *battery_psd;
-        struct power_supply_desc *ac_psd;
-        struct power_supply_desc *usb_psd;
-#endif /* CONFIG_OPPO_CHARGER_MTK6763 */
+        if (!chip->chg_ops)
+                return -EINVAL;
 
-        if (!chip->chg_ops) {
-                dev_err(chip->dev, "charger operations cannot be NULL\n");
-                return -1;
+        chip->usb_psy = power_supply_get_by_name("usb");
+        if (!chip->usb_psy)
+                return -EPROBE_DEFER;
+        chip->ac_psy = power_supply_get_by_name("ac");
+        if (!chip->ac_psy) {
+                rc = -EPROBE_DEFER;
+                goto put_usb;
+        }
+        chip->batt_psy = power_supply_get_by_name("battery");
+        if (!chip->batt_psy) {
+                rc = -EPROBE_DEFER;
+                goto put_ac;
         }
 
         oppo_chg_variables_init(chip);
-		oppo_save_ui_soc(chip);
+        chip->smooth_switch = save_ui_soc;
         oppo_chg_get_battery_data(chip);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        oppo_chg_usb_psy_init(chip);
-
-#if !defined CONFIG_OPPO_CHARGER_MTK6763 && !defined CONFIG_OPPO_CHARGER_MTK6771
-        rc = power_supply_register(chip->dev, &chip->usb_psy);
-        if (rc < 0) {
-                        dev_err(chip->dev, "power supply register usb_psy failed, errno: %d\n", rc);
-                        goto usb_psy_reg_failed;
+        rc = oppo_tbatt_power_off_task_init(chip);
+        if (rc) {
+                dev_err(chip->dev, "cannot start battery temperature monitor: %d\n", rc);
+                goto put_batt;
         }
-#else /* CONFIG_OPPO_CHARGER_MTK6763 */
-            chip->usb_psy = power_supply_register(chip->dev, &chip->usb_psd, NULL);
-            if (IS_ERR(chip->usb_psy)) {
-                   dev_err(chip->dev, "power supply register usb_psy failed.\n");
-                   goto usb_psy_reg_failed;
-            }
-#endif /* CONFIG_OPPO_CHARGER_MTK6763 */
-#else  /* CONFIG_OPPO_CHARGER_MTK */
-        usb_psy = power_supply_get_by_name("usb");
-        if (!usb_psy) {
-                dev_err(chip->dev, "USB psy not found; deferring probe\n");
-                /*return -EPROBE_DEFER;*/
-                goto usb_psy_reg_failed;
-        }
-
-        chip->usb_psy = usb_psy;
-#endif
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-#ifdef CONFIG_OPPO_CHARGER_MTK
-                oppo_chg_ac_psy_init(chip);
-
-                chip->ac_psy = power_supply_register(chip->dev, &chip->ac_psd, NULL);
-            if (IS_ERR(chip->ac_psy)) {
-                   dev_err(chip->dev, "power supply register dc_psy failed.\n");
-                   goto ac_psy_reg_failed;
-            }
-#else
-        ac_psy = power_supply_get_by_name("ac");
-        if (!ac_psy) {
-                dev_err(chip->dev, "ac psy not found; deferring probe\n");
-                goto ac_psy_reg_failed;
-        }
-        chip->ac_psy = ac_psy;
-#endif
-#else /*(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))*/
-        oppo_chg_ac_psy_init(chip);
-
-        rc = power_supply_register(chip->dev, &chip->ac_psy);
-        if (rc < 0) {
-                dev_err(chip->dev, "power supply register dc_psy failed, errno: %d\n", rc);
-                goto ac_psy_reg_failed;
-        }
-#endif /*(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))*/
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-#ifdef CONFIG_OPPO_CHARGER_MTK
-                oppo_chg_batt_psy_init(chip);
-        
-                chip->batt_psy =  power_supply_register(chip->dev, &chip->battery_psd, NULL);
-            if (IS_ERR(chip->batt_psy)) {
-                 dev_err(chip->dev, "power supply register batt_psy failed.\n");
-                 goto batt_psy_reg_failed;
-            }
-#else
-        batt_psy = power_supply_get_by_name("battery");
-        if (!batt_psy) {
-                dev_err(chip->dev, "battery psy not found; deferring probe\n");
-                goto batt_psy_reg_failed;
-        }
-        chip->batt_psy = batt_psy;
-#endif
-#else /*(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))*/
-        oppo_chg_batt_psy_init(chip);
-
-        rc = power_supply_register(chip->dev, &chip->batt_psy);
-        if (rc < 0) {
-                        dev_err(chip->dev, "power supply register batt_psy failed, errno: %d\n", rc);
-                        goto batt_psy_reg_failed;
-        }
-#endif /*(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))*/
-
-#ifndef CONFIG_OPPO_CHARGER_MTK
+        INIT_DELAYED_WORK(&chip->update_work, oppo_chg_update_work);
+        INIT_DELAYED_WORK(&chip->mmi_adapter_in_work, mmi_adapter_in_work_func);
+        INIT_DELAYED_WORK(&chip->short_check_fast_to_normal_work, short_check_fast_to_normal_work_func);
         chip->pmic_spmi.psy_registered = true;
-#endif
         g_charger_chip = chip;
         oppo_chg_awake_init(chip);
 
-        INIT_DELAYED_WORK(&chip->update_work, oppo_chg_update_work);
-
-        chip->shortc_thread = kthread_create(shortc_thread_main, (void *)chip, thread_name);
-        if (!chip->shortc_thread) {
-                chg_err("Can't create shortc_thread\n");
-                rc = -EPROBE_DEFER;
-                goto batt_psy_reg_failed;
-        }
-
-
-#ifdef CONFIG_HAS_EARLYSUSPEND
-        chip->chg_early_suspend.level = EARLY_SUSPEND_LEVEL_BLANK_SCREEN + 1;
-        chip->chg_early_suspend.suspend = chg_early_suspend;
-        chip->chg_early_suspend.resume = chg_late_resume;
-        register_early_suspend(&chip->chg_early_suspend);
-#elif CONFIG_FB
+#if IS_ENABLED(CONFIG_FB)
         chip->chg_fb_notify.notifier_call = fb_notifier_callback;
-#ifdef CONFIG_DRM_MSM
-        rc = msm_drm_register_client(&chip->chg_fb_notify);
-#else
         rc = fb_register_client(&chip->chg_fb_notify);
-#endif /*CONFIG_DRM_MSM*/
         if (rc) {
                 pr_err("Unable to register chg_fb_notify: %d\n", rc);
         }
-#endif /*CONFIG_HAS_EARLYSUSPEND*/
+#endif
 
-        init_proc_chg_log();
         init_proc_chg_cycle();
-        init_proc_critical_log();
 	init_proc_tbatt_pwroff();
-                if(chip->usb_enum_enable) {
-                        usb_enum_timer_init();
-                        usb_distinguish_timer_init();
-                }
 #ifdef CONFIG_OPPO_RTC_DET_SUPPORT
         init_proc_rtc_det();
         init_proc_vbat_low_det();
@@ -2026,32 +477,18 @@ int oppo_chg_init(struct oppo_chg_chip *chip)
         init_proc_charging_feature();
         /*ye.zhang add end*/
         schedule_delayed_work(&chip->update_work, OPPO_CHG_UPDATE_INIT_DELAY);
-        INIT_DELAYED_WORK(&chip->mmi_adapter_in_work, mmi_adapter_in_work_func);
-        INIT_DELAYED_WORK(&chip->short_check_fast_to_normal_work, short_check_fast_to_normal_work_func);
-        charger_xlog_printk(CHG_LOG_CRTI, " end\n");
+        pr_debug(" end\n");
 
         return 0;
-batt_psy_reg_failed:
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-        power_supply_unregister(&chip->ac_psy);
-#else
-#ifdef CONFIG_OPPO_CHARGER_MTK  
-                power_supply_unregister(chip->ac_psy);
-#endif
-#endif
-ac_psy_reg_failed:
-#ifdef CONFIG_OPPO_CHARGER_MTK  
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0))
-                power_supply_unregister(&chip->usb_psy);
-#else
-                power_supply_unregister(chip->usb_psy);
-#endif
-#endif
-usb_psy_reg_failed:
-        charger_xlog_printk(CHG_LOG_CRTI, " Failed, rc = %d\n", rc);
+put_batt:
+        power_supply_put(chip->batt_psy);
+put_ac:
+        power_supply_put(chip->ac_psy);
+put_usb:
+        power_supply_put(chip->usb_psy);
+        pr_debug(" Failed, rc = %d\n", rc);
         return rc;
 }
-
 
 /*--------------------------------------------------------*/
 int oppo_chg_parse_dt(struct oppo_chg_chip *chip)
@@ -2060,50 +497,11 @@ int oppo_chg_parse_dt(struct oppo_chg_chip *chip)
         struct device_node *node = chip->dev->of_node;
         int batt_cold_degree_negative, batt_removed_degree_negative;
 
-
         if (!node) {
                 dev_err(chip->dev, "device tree info. missing\n");
                 return -EINVAL;
         }
 
-        chip->usb_switch_gpio = of_get_named_gpio(node, "qcom,usb_switch_gpio", 0);
-        if (chip->usb_switch_gpio <= 0) {
-                dev_err(chip->dev,
-                        "Couldn't read chargerid_switch-gpio:%d\n",
-                                chip->usb_switch_gpio);
-        } else {
-                if (gpio_is_valid(chip->usb_switch_gpio)) {
-                        rc = gpio_request(chip->usb_switch_gpio, "chargerid-switch-gpio");
-                        if (rc) {
-                                chg_err("unable to request usb_switch_gpio:%d\n",
-                                        chip->usb_switch_gpio);
-                        } else {
-                                oppo_usb_switch_gpio_gpio_init(chip);                           
-                        }
-                }
-                chg_err("usb_switch_gpio:%d\n", chip->usb_switch_gpio);
-        }
-
-        chip->usb_shell_ctrl_gpio.usb_shell_gpio = of_get_named_gpio(node, "qcom,usb_shell_ctrl_gpio", 0);
-        if(chip->usb_shell_ctrl_gpio.usb_shell_gpio <= 0) {
-                dev_err(chip->dev,
-                        "Couldn't read chargerid_switch-gpio, usb_shell_ctrl_gpio:%d\n",
-                                chip->usb_shell_ctrl_gpio.usb_shell_gpio);
-        } else {
-                if (gpio_is_valid(chip->usb_shell_ctrl_gpio.usb_shell_gpio)) {
-                        rc = gpio_request(chip->usb_shell_ctrl_gpio.usb_shell_gpio, "usb-shell-ctrl-gpio");
-                        if (rc) {
-                                chg_err("unable to request usb_shell_ctrl_gpio:%d\n",
-                                        chip->usb_shell_ctrl_gpio.usb_shell_gpio);
-                        } else {
-                                oppo_usb_shell_ctrl_switch_gpio_init(chip);                             
-                        }
-                }
-                chg_err("usb_shell_ctrl_gpio:%d\n", chip->usb_shell_ctrl_gpio.usb_shell_gpio);
-        }
-        chip->usb_shell_ctrl = of_property_read_bool(node, "qcom,usb_shell_ctrl");
-
-        chip->usb_enum_enable = of_property_read_bool(node, "qcom,usb_enum_enable");
 
         /*hardware init*/
         rc = of_property_read_u32(node, "qcom,input_current_charger_ma", &chip->limits.input_current_charger_ma);
@@ -2126,13 +524,9 @@ int oppo_chg_parse_dt(struct oppo_chg_chip *chip)
                 chip->limits.input_current_led_ma_forcmcc = 500;
         }
 
-#ifdef OPPO_CMCC_TEST
-        chip->limits.input_current_led_ma = chip->limits.input_current_led_ma_forcmcc;
-#endif
-
         rc = of_property_read_u32(node, "qcom,input_current_camera_ma", &chip->limits.input_current_camera_ma);
         if (rc) {
-                chip->limits.input_current_usb_ma = OPCHG_INPUT_CURRENT_LIMIT_CAMERA_MA;
+                chip->limits.input_current_camera_ma = OPCHG_INPUT_CURRENT_LIMIT_CAMERA_MA;
         }
 
         chip->limits.iterm_disabled = of_property_read_bool(node, "qcom,iterm-disabled");
@@ -2329,7 +723,7 @@ int oppo_chg_parse_dt(struct oppo_chg_chip *chip)
         if (rc < 0) {
                 chip->limits.short_c_bat_vfloat_sw_limit = -EINVAL;
         }
-                        
+
         /*vfloat_sw_limit*/
         rc = of_property_read_u32(node, "qcom,non_standard_vfloat_sw_limit", &chip->limits.non_standard_vfloat_sw_limit);
         if (rc < 0) {
@@ -2368,7 +762,7 @@ int oppo_chg_parse_dt(struct oppo_chg_chip *chip)
 
         /*vfloat_over_sw_limit*/
         chip->limits.sw_vfloat_over_protect_enable = of_property_read_bool(node, "qcom,sw_vfloat_over_protect_enable");
-        
+
         rc = of_property_read_u32(node, "qcom,non_standard_vfloat_over_sw_limit",
                                                             &chip->limits.non_standard_vfloat_over_sw_limit);
         if (rc < 0) {
@@ -2463,22 +857,7 @@ int oppo_chg_parse_dt(struct oppo_chg_chip *chip)
 
         chip->chg_ctrl_by_calling = of_property_read_bool(node, "qcom,chg_ctrl_by_calling");
 
-#if defined(CONFIG_OPPO_CHARGER_MTK6771)
-#ifdef CONFIG_OPPO_SHIP_MODE_SUPPORT
-        /* Qiao.Hu@BSP.BaseDrv.CHG.Basic, 2017/12/09, Add for ship mode */
-        chip->normalchg_gpio.ship_gpio = of_get_named_gpio(node, "qcom,ship_gpio", 0);
-        if (chip->normalchg_gpio.ship_gpio <= 0) {
-                chg_err("Couldn't read qcom,ship-gpio rc = %d, qcom,ship-gpio:%d\n", 
-                                                rc, chip->normalchg_gpio.ship_gpio);
-        }
-        else {
-                oppo_ship_gpio_init(chip);
-        }
-#endif
-#endif
-
-        chg_debug(" usb_enum enable:%d\n",chip->usb_enum_enable);
-        charger_xlog_printk(CHG_LOG_CRTI, "input_current_charger_ma = %d, \
+        pr_debug("input_current_charger_ma = %d, \
                         input_current_usb_ma = %d, temp_normal_fastchg_current_ma = %d, \
                         temp_normal_vfloat_mv_normalchg = %d, \
                         temp_normal_vfloat_mv_voocchg = %d, iterm_ma = %d, recharge_mv = %d, \
@@ -2552,7 +931,7 @@ static void oppo_chg_set_charging_current(struct oppo_chg_chip *chip)
                 } else {
                         charging_current = chip->limits.temp_little_cold_fastchg_current_ma_high;
                 }
-                charger_xlog_printk(CHG_LOG_CRTI, "vbatt_higherthan_4180mv [%d], charging_current[%d]\n", vbatt_higherthan_4180mv, charging_current);
+                pr_debug("vbatt_higherthan_4180mv [%d], charging_current[%d]\n", vbatt_higherthan_4180mv, charging_current);
                 break;
         case BATTERY_STATUS__COOL_TEMP:
                 if (vbatt_higherthan_4180mv) {
@@ -2576,14 +955,14 @@ static void oppo_chg_set_charging_current(struct oppo_chg_chip *chip)
 
         if ((!chip->authenticate) && (charging_current > chip->limits.non_standard_fastchg_current_ma)) {
                 charging_current = chip->limits.non_standard_fastchg_current_ma;
-                charger_xlog_printk(CHG_LOG_CRTI, "no high battery, set charging current = %d\n",
+                pr_debug("no high battery, set charging current = %d\n",
                         chip->limits.non_standard_fastchg_current_ma);
         }
 
         if (oppo_short_c_batt_is_prohibit_chg(chip)) {
                 if (charging_current > chip->limits.short_c_bat_fastchg_current_ma) {
                         charging_current = chip->limits.short_c_bat_fastchg_current_ma;
-                        charger_xlog_printk(CHG_LOG_CRTI, "short circuit battery, set charging current = %d\n",
+                        pr_debug("short circuit battery, set charging current = %d\n",
                                                     chip->limits.short_c_bat_fastchg_current_ma);
                 }
         }
@@ -2611,45 +990,29 @@ static void oppo_chg_set_input_current_limit(struct oppo_chg_chip *chip)
                 return;
         }
 
-        charger_xlog_printk(CHG_LOG_CRTI, " led_on = %d, current_limit = %d, input = %d\n", chip->led_on,
+        pr_debug(" led_on = %d, current_limit = %d, input = %d\n", chip->led_on,
                 current_limit, chip->limits.input_current_led_ma);
         if ((chip->chg_ctrl_by_lcd) && (chip->led_on) && (current_limit > chip->limits.input_current_led_ma)) {
                 current_limit = chip->limits.input_current_led_ma;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY]LED STATUS CHANGED, IS ON\n");
+                pr_debug("[BATTERY]LED STATUS CHANGED, IS ON\n");
                 if ((chip->chg_ctrl_by_camera) && (chip->camera_on) && (current_limit > chip->limits.input_current_camera_ma)) {
                         current_limit = chip->limits.input_current_camera_ma;
-                        charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY]CAMERA STATUS CHANGED, IS ON\n");
+                        pr_debug("[BATTERY]CAMERA STATUS CHANGED, IS ON\n");
                 }
         } else if ((chip->chg_ctrl_by_camera) && (chip->camera_on) && (current_limit > chip->limits.input_current_camera_ma)) {
                 current_limit = chip->limits.input_current_camera_ma;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY]CAMERA STATUS CHANGED, IS ON\n");
+                pr_debug("[BATTERY]CAMERA STATUS CHANGED, IS ON\n");
         }
 
         if ((chip->chg_ctrl_by_calling) && (chip->calling_on) && (current_limit > chip->limits.input_current_calling_ma)) {
                 current_limit = chip->limits.input_current_calling_ma;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY]calling STATUS CHANGED, IS ON\n");
+                pr_debug("[BATTERY]calling STATUS CHANGED, IS ON\n");
         }
 
         if ((chip->led_on) && (chip->limits.input_current_led_ma_overtemp != -EINVAL) && (chip->overtemp_status)
                         && (current_limit > chip->limits.input_current_led_ma_overtemp)) {
                 current_limit = chip->limits.input_current_led_ma_overtemp;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY]Batt_temp STATUS CHANGED, Over Temp\n");
-        }
-
-        if (chip->usb_enum_enable) {
-                if (chip->usb_enum_type == USB_ENUM_DEFAULT) {
-                        if (chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP) {
-                                if (current_limit > 900) {
-                                        current_limit = 900;
-                                        chg_debug("usb_enum default,set 900mA current_limit\n");
-                                }
-                        }
-                } else if (chip->usb_enum_type == USB_ENUM_DETECTED) {
-                        if (current_limit > chip->limits.input_current_usb_ma) {
-                                        current_limit = chip->limits.input_current_usb_ma;
-                                        chg_debug("usb_enum detected,set usb current_limit\n");
-                        }
-                }
+                pr_debug("[BATTERY]Batt_temp STATUS CHANGED, Over Temp\n");
         }
 
         chip->chg_ops->input_current_write(chip, current_limit);
@@ -2702,7 +1065,7 @@ static void oppo_chg_set_float_voltage(struct oppo_chg_chip *chip)
 
         if ((!chip->authenticate) && (flv > chip->limits.non_standard_vfloat_mv)) {
                 flv = chip->limits.non_standard_vfloat_mv;
-                charger_xlog_printk(CHG_LOG_CRTI, "no high battery, set float voltage = %d\n",
+                pr_debug("no high battery, set float voltage = %d\n",
                         chip->limits.non_standard_vfloat_mv);
         }
 
@@ -2750,7 +1113,7 @@ static void oppo_chg_vfloat_over_check(struct oppo_chg_chip *chip)
                 } else {
                         chip->limits.vfloat_over_counts = 0;
                 }
-                charger_xlog_printk(CHG_LOG_CRTI, "bat_volt:%d, tbatt:%d, counts:%d, sw_vfloat_set:%d\n", chip->batt_volt,
+                pr_debug("bat_volt:%d, tbatt:%d, counts:%d, sw_vfloat_set:%d\n", chip->batt_volt,
                         chip->tbatt_status, chip->limits.vfloat_over_counts, chip->limits.vfloat_sw_set);
                 return;
         }
@@ -2783,16 +1146,6 @@ static void oppo_chg_check_vbatt_higher_than_4180mv(struct oppo_chg_chip *chip)
 {
         static bool vol_high_pre = false;
         static int lower_count = 0, higher_count = 0;
-
-#ifdef CONFIG_MTK_PMIC_CHIP_MT6353
-        /* This is mainly for high temperature aging test */
-        if (chip->tbatt_status == BATTERY_STATUS__HIGH_TEMP && chip->batt_volt < 4180) {
-                if (chip->chg_ops->get_charging_enable(chip) == false) {
-                        oppo_chg_turn_off_charging(chip);
-                        chip->chg_ops->charger_unsuspend(chip);
-                }
-        }
-#endif
 
         if (!chip->mmi_chg) {
                 vbatt_higherthan_4180mv = false;
@@ -2883,7 +1236,7 @@ void oppo_chg_turn_off_charging(struct oppo_chg_chip *chip)
                 break;
         }
         chip->chg_ops->charging_disable(chip);
-        /*charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] oppo_chg_turn_off_charging !!\n");*/
+        /*pr_debug("[BATTERY] oppo_chg_turn_off_charging !!\n");*/
 }
 /*
 static int oppo_chg_check_suspend_or_disable(struct oppo_chg_chip *chip)
@@ -2924,11 +1277,13 @@ static int oppo_chg_check_suspend_or_disable(struct oppo_chg_chip *chip)
         }
 }
 
-
 static void oppo_chg_voter_charging_start(struct oppo_chg_chip *chip, OPPO_CHG_STOP_VOTER voter)
 {
+        chip->stop_voter &= ~voter;
+        if (chip->stop_voter)
+                return;
+        dev_dbg(chip->dev, "charging resumed after vote %#x cleared\n", voter);
         chip->chging_on = true;
-        chip->stop_voter &= ~(int)voter;
         oppo_chg_turn_on_charging(chip);
 
         switch (voter) {
@@ -2955,11 +1310,17 @@ static void oppo_chg_voter_charging_start(struct oppo_chg_chip *chip, OPPO_CHG_S
         }
 }
 
-
 static void oppo_chg_voter_charging_stop(struct oppo_chg_chip *chip, OPPO_CHG_STOP_VOTER voter)
 {
+        if (!(chip->stop_voter & voter)) {
+                if (voter == CHG_STOP_VOTER__FULL)
+                        dev_dbg(chip->dev, "charge complete\n");
+                else
+                        dev_warn(chip->dev, "charging stopped (vote %#x, battery %d mV, charger %d mV, temperature %d)\n",
+                                 voter, chip->batt_volt, chip->charger_volt, chip->temperature);
+        }
         chip->chging_on = false;
-        chip->stop_voter |= (int)voter;
+        chip->stop_voter |= voter;
 
         switch (voter) {
         case CHG_STOP_VOTER__FULL:
@@ -3085,7 +1446,6 @@ static void battery_temp_anti_shake_handle(struct oppo_chg_chip *chip)
         chip->tbatt_pre_shake = tbatt_cur_shake;
 }
 
-
 #define TEMP_CNT 2
 static bool oppo_chg_check_tbatt_is_good(struct oppo_chg_chip *chip)
 {
@@ -3093,7 +1453,7 @@ static bool oppo_chg_check_tbatt_is_good(struct oppo_chg_chip *chip)
         static int temp_counts = 0;
         int batt_temp = chip->temperature;
         OPPO_CHG_TBATT_STATUS tbatt_status = chip->tbatt_status;
-        
+
         if (batt_temp > chip->limits.hot_bat_decidegc || batt_temp < chip->limits.cold_bat_decidegc) {
                 temp_counts++;
                 if (temp_counts >= TEMP_CNT) {
@@ -3187,7 +1547,6 @@ static void oppo_chg_check_tbatt_status(struct oppo_chg_chip *chip)
         }
 }
 
-
 #define VCHG_CNT 1
 static bool oppo_chg_check_vchg_is_good(struct oppo_chg_chip *chip)
 {
@@ -3246,21 +1605,10 @@ static bool oppo_chg_check_vbatt_is_good(struct oppo_chg_chip *chip)
 
 static bool oppo_chg_check_time_is_good(struct oppo_chg_chip *chip)
 {
-#ifdef SELL_MODE
-/* Qiao.Hu@BSP.BaseDrv.CHG.Basic, 2017/10/26, delete over_time for sell_mode */
-        chip->chging_over_time = false;
-        printk("oppo_chg_check_time_is_good_sell_mode\n");
-        return true;
-#endif
-#ifdef OPPO_CMCC_TEST
-        chip->chging_over_time = false;
-        return true;
-#else
         if (chip->limits.max_chg_time_sec < 0) {
                 chip->chging_over_time = false;
                 return true;
         }
-#endif
         if (chip->total_time >= chip->limits.max_chg_time_sec) {
                 chip->total_time = chip->limits.max_chg_time_sec;
                 chip->chging_over_time = true;
@@ -3271,57 +1619,7 @@ static bool oppo_chg_check_time_is_good(struct oppo_chg_chip *chip)
         }
 }
 
-#ifdef CONFIG_HAS_EARLYSUSPEND
-static void chg_early_suspend(struct early_suspend *h)
-{
-        if (g_charger_chip) {
-                g_charger_chip->led_on = false;
-                g_charger_chip->led_status_change = true;
-        }
-}
-
-static void chg_late_resume(struct early_suspend *h)
-{
-        if (g_charger_chip) {
-                g_charger_chip->led_on = true;
-                g_charger_chip->led_status_change = true;
-        }
-}
-
-void oppo_chg_set_led_status(bool val)
-{
-        /*Do nothing*/
-}
-EXPORT_SYMBOL(oppo_chg_set_led_status);
-#elif CONFIG_FB
-#ifdef CONFIG_DRM_MSM
-static int fb_notifier_callback(struct notifier_block *nb, unsigned long event, void *data)
-{
-        int blank;
-        struct msm_drm_notifier *evdata = data;
-
-        if (!g_charger_chip) {
-                return 0;
-        }
-        if (!evdata || (evdata->id != 0))
-                return 0;
-
-        if (event == MSM_DRM_EARLY_EVENT_BLANK) {
-                blank = *(int *)(evdata->data);
-                if (blank == MSM_DRM_BLANK_UNBLANK) {
-                        g_charger_chip->led_on = true;
-                        g_charger_chip->led_status_change = true;
-                } else if (blank == MSM_DRM_BLANK_POWERDOWN) {
-                        g_charger_chip->led_on = false;
-                        g_charger_chip->led_status_change = true;
-                } else {
-                        pr_err("%s: receives wrong data EARLY_BLANK:%d\n", __func__, blank);
-                }
-        }
-
-        return 0;
-}
-#else
+#if IS_ENABLED(CONFIG_FB)
 static int fb_notifier_callback(struct notifier_block *nb, unsigned long event, void *data)
 {
         int blank;
@@ -3344,7 +1642,6 @@ static int fb_notifier_callback(struct notifier_block *nb, unsigned long event, 
         }
         return 0;
 }
-#endif /* CONFIG_DRM_MSM */
 
 void oppo_chg_set_led_status(bool val)
 {
@@ -3354,7 +1651,7 @@ EXPORT_SYMBOL(oppo_chg_set_led_status);
 #else
 void oppo_chg_set_led_status(bool val)
 {
-        charger_xlog_printk(CHG_LOG_CRTI, " val = %d\n", val);
+        pr_debug(" val = %d\n", val);
         if (!g_charger_chip) {
                 return;
         } else {
@@ -3422,7 +1719,6 @@ static void oppo_chg_check_temp_ichging(struct oppo_chg_chip *chip)
         }
 }
 
-
 static void oppo_chg_check_calling_on_ichging(struct oppo_chg_chip *chip)
 {
         static bool calling_pre = false;
@@ -3456,9 +1752,6 @@ void oppo_chg_variables_reset(struct oppo_chg_chip *chip, bool in)
                 chip->charger_exist = false;
                 chip->chging_on = false;
                 chip->charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-                chip->chg_pretype = 0;
-#endif
         }
 
         /*chip->charger_volt = 5000;*/
@@ -3477,14 +1770,12 @@ void oppo_chg_variables_reset(struct oppo_chg_chip *chip, bool in)
 
         chip->stop_voter = 0x00;
         chip->charging_state = CHARGING_STATUS_CCCV;
-#ifndef SELL_MODE
         /* Qiao.Hu@BSP.BaseDrv.CHG.Basic, 2017/12/12, delete for sell_mode */
         if(chip->mmi_fastchg == 0) {
                 chip->mmi_chg = 0;
-        } else { 
+        } else {
                 chip->mmi_chg = 1;
         }
-#endif //SELL_MODE
         chip->notify_code = 0;
         chip->notify_flag = 0;
         chip->limits.cold_bat_decidegc = chip->anti_shake_bound.cold_bound;
@@ -3500,15 +1791,9 @@ void oppo_chg_variables_reset(struct oppo_chg_chip *chip, bool in)
         chip->overtemp_status = false;
 
         reset_mcu_delay = 0;
-#ifndef CONFIG_OPPO_CHARGER_MTK
         chip->pmic_spmi.aicl_suspend = false;
-#endif
 
         oppo_chg_battery_authenticate_check(chip);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        chip->chargerid_volt = 0;
-        chip->chargerid_volt_got = false;
-#endif
         chip->short_c_batt.in_idle = true;//defualt in idle for userspace
         chip->short_c_batt.cv_satus = false;//defualt not in cv chg
         chip->short_c_batt.disable_rechg = false;
@@ -3521,9 +1806,6 @@ static void oppo_chg_variables_init(struct oppo_chg_chip *chip)
         chip->charger_exist = false;
         chip->chging_on = false;
         chip->charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-        chip->chg_pretype = 0;
-#endif
         chip->charger_volt = 0;
         chip->vchg_status = CHARGER_STATUS__GOOD;
         chip->prop_status = POWER_SUPPLY_STATUS_NOT_CHARGING;
@@ -3555,14 +1837,8 @@ static void oppo_chg_variables_init(struct oppo_chg_chip *chip)
         chip->stop_chg= 1;
         chip->mmi_fastchg = 1;
         chip->short_check_fast_to_normal_flag = 0;
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        chip->usb_online = false;
-        chip->otg_online = false;
-#else
 /*      chip->pmic_spmi.usb_online = false;
         IC have init already   */
-#endif
-        chip->otg_switch = false;
         chip->boot_mode = chip->chg_ops->get_boot_mode();
         chip->boot_reason = chip->chg_ops->get_boot_reason();
 
@@ -3581,6 +1857,7 @@ static void oppo_chg_variables_init(struct oppo_chg_chip *chip)
         chip->chargerid_volt = 0;
         chip->chargerid_volt_got = false;
         chip->enable_shipmode = 0;
+        oppo_short_c_batt_init(chip);
         chip->short_c_batt.err_code = oppo_short_c_batt_err_code_init();
         chip->short_c_batt.is_switch_on = oppo_short_c_batt_chg_switch_init();
         chip->short_c_batt.is_feature_sw_on = oppo_short_c_batt_feature_sw_status_init();
@@ -3594,7 +1871,6 @@ static void oppo_chg_variables_init(struct oppo_chg_chip *chip)
 
 static void oppo_chg_fail_action(struct oppo_chg_chip *chip)
 {
-        chg_err("[BATTERY] BAD Battery status... Charging Stop !!\n");
         chip->charging_state = CHARGING_STATUS_FAIL;
         chip->chging_on = false;
 
@@ -3633,16 +1909,14 @@ static void oppo_chg_check_rechg_status(struct oppo_chg_chip *chip)
         /*don't rechg here unless prohibit rechg is false*/
         if (oppo_short_c_batt_is_disable_rechg(chip)) {
                 if (rechging_cnt >= D_RECHGING_CNT) {
-                        charger_xlog_printk(CHG_LOG_CRTI,
-                                "[Battery] disable rechg! batt_volt = %d, nReChgingVol = %d\r\n",
+                        pr_debug("[Battery] disable rechg! batt_volt = %d, nReChgingVol = %d\r\n",
                                 nbat_vol, recharging_vol);
                         rechging_cnt = D_RECHGING_CNT;
                 }
         }
 
         if (rechging_cnt > D_RECHGING_CNT) {
-                charger_xlog_printk(CHG_LOG_CRTI,
-                        "[Battery] Battery rechg begin! batt_volt = %d, recharging_vol = %d\n",
+                pr_debug("[Battery] Battery rechg begin! batt_volt = %d, recharging_vol = %d\n",
                         nbat_vol, recharging_vol);
                 rechging_cnt = 0;
                 chip->in_rechging = true;
@@ -3652,7 +1926,7 @@ static void oppo_chg_check_rechg_status(struct oppo_chg_chip *chip)
 
 static void oppo_chg_full_action(struct oppo_chg_chip *chip)
 {
-        charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] Battery full !!\n");
+        pr_debug("[BATTERY] Battery full !!\n");
 
         oppo_chg_voter_charging_stop(chip, CHG_STOP_VOTER__FULL);
         /*chip->charging_state = CHARGING_STATUS_FULL;*/
@@ -3665,103 +1939,29 @@ static void oppo_chg_full_action(struct oppo_chg_chip *chip)
 
 void oppo_charger_detect_check(struct oppo_chg_chip *chip)
 {
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        ktime_t ktime = ktime_set(30,0);
-        ktime_t ktime1 = ktime_set(6,0);
-
-#endif
         static bool charger_resumed = true;
 
         if (chip->chg_ops->check_chrdet_status()) {
                 oppo_chg_set_awake(chip, true);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-                charger_xlog_printk(CHG_LOG_CRTI, "Charger in 0 charger_type=%d\n", chip->charger_type);
-#endif
                 if (chip->charger_type == POWER_SUPPLY_TYPE_UNKNOWN) {
                         oppo_chg_variables_reset(chip, true);
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-                        if (is_meta_mode() == true) {
-                                chip->charger_type = POWER_SUPPLY_TYPE_USB;
-                        } else {
-                                chip->charger_type = chip->chg_ops->get_charger_type();
-                        }
-#else
                         chip->charger_type = chip->chg_ops->get_charger_type();
-#endif
-                        if (chip->usb_enum_enable) {
-                                if (chip->charger_type != POWER_SUPPLY_TYPE_USB && chip->usb_enum_type == USB_ENUM_DEFAULT) {
-                                        chip->charger_type = POWER_SUPPLY_TYPE_USB_DCP;
-                                        chg_debug("!sdp force to set dcp fist thread,usb_enum\n");
-                                }
-                        }
-                        oppo_set_usb_shell_ctrl(0);
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-                        if (is_meta_mode() == true) {
-                                chip->chg_pretype = chip->charger_type;
-                        } else {
-/*                              chip->chg_pretype = chip->chg_ops->get_chg_pretype(); */
-                                chip->chg_pretype = chip->charger_type;
-                        }
-#endif
-                        charger_xlog_printk(CHG_LOG_CRTI, "Charger in 1 charger_type=%d\n", chip->charger_type);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-                        if (chip->usb_enum_enable) {
-                                if (chip->chg_ops->usb_connect) {
-                                        if (chip->charger_type == POWER_SUPPLY_TYPE_USB) {
-                                                chip->usb_enum_type = USB_ENUM_USB_TYPE;
-                                                chip->chg_ops->usb_connect();
-                                                if (chip->usb_enum_enable) {
-                                                        if (chip->hrtimer_flag == 0) {
-                                                                hrtimer_start(&chip->usb_distinguish_hrtimer,
-                                                                        ktime1, HRTIMER_MODE_REL);
-                                                        } else {
-                                                                chip->hrtimer_flag = 0;
-                                                        }
-                                                }
-                                        } else if (chip->charger_type != POWER_SUPPLY_TYPE_UNKNOWN) { 
-                                                chip->usb_enum_type = USB_ENUM_DEFAULT;
-                                                chip->usb_enum_timeout = false;
-                                                hrtimer_start(&chip->usb_enum_hrtimer, ktime, HRTIMER_MODE_REL);
-                                                chip->chg_ops->usb_connect();
-                                        }
-                                }
-                        } else {
-                                if ((chip->chg_ops->usb_connect) && chip->charger_type == POWER_SUPPLY_TYPE_USB) {
-                                        chip->chg_ops->usb_connect();
-                                } 
-                        }
-#endif
+                        pr_debug("Charger in 1 charger_type=%d\n", chip->charger_type);
                         if (oppo_vooc_get_fastchg_to_normal() == true || oppo_vooc_get_fastchg_to_warm() == true) {
-                                charger_xlog_printk(CHG_LOG_CRTI, "fast_to_normal or to_warm 1,don't turn on charge here\n");
+                                pr_debug("fast_to_normal or to_warm 1,don't turn on charge here\n");
                         } else {
                                 charger_resumed = chip->chg_ops->check_charger_resume(chip);
                                 oppo_chg_turn_on_charging(chip);
                         }
                         /*chg_err("Charger in, charger_type=%d\n", chip->charger_type);*/
                 } else {
-                        chip->hrtimer_flag = 0;
 
                         if (oppo_vooc_get_fastchg_to_normal() == true || oppo_vooc_get_fastchg_to_warm() == true) {
                                 /*do nothing*/
-                                charger_xlog_printk(CHG_LOG_CRTI, "fast_to_normal or to_warm 2,don't turn on charge here\n");
+                                pr_debug("fast_to_normal or to_warm 2,don't turn on charge here\n");
                         } else if (oppo_vooc_get_fastchg_started() == false && charger_resumed == false) {
                                 charger_resumed = chip->chg_ops->check_charger_resume(chip);
                                 oppo_chg_turn_on_charging(chip);
-                        } else if (chip->usb_enum_enable
-                                && (chip->usb_enum_type == USB_ENUM_TIMEOUT || chip->usb_enum_type == USB_ENUM_DETECTED)
-                                && !chip->usb_enum_timeout && oppo_vooc_get_allow_reading() == true) {
-                                oppo_chg_set_input_current_limit(chip);
-                                chg_debug(" usb_enum type:%d, set current again",chip->usb_enum_type);
-                        }
-
-                        if (chip->usb_enum_enable &&
-                                (chip->usb_enum_type == USB_ENUM_TIMEOUT || chip->usb_enum_type == USB_ENUM_DETECTED) 
-                                && !chip->usb_enum_timeout) {
-                                if(chip->chg_ops->usb_disconnect && chip->usb_enum_type == USB_ENUM_TIMEOUT) {
-                                        chip->chg_ops->usb_disconnect();
-                                }
-                                chip->usb_enum_timeout = true;
-                                chg_debug(" judge whether to disconnect usb,usb_enum type:%d\n",chip->usb_enum_type);
                         }
                 }
         } else {
@@ -3770,16 +1970,6 @@ void oppo_charger_detect_check(struct oppo_chg_chip *chip)
                         oppo_mmi_fastchg_in(chip);
                 }
                 oppo_gauge_set_batt_full(false);
-#ifdef CONFIG_OPPO_CHARGER_MTK
-                if (chip->chg_ops->usb_disconnect) {
-                        if (chip->usb_enum_enable && chip->usb_enum_type != USB_ENUM_DEFAULT) {
-                                chip->usb_enum_type = USB_ENUM_DEFAULT;
-                                chip->usb_enum_timeout = false;
-                                hrtimer_cancel(&chip->usb_enum_hrtimer);
-                        }
-                        chip->chg_ops->usb_disconnect();
-                }
-#endif
                 if (chip->chg_ops->get_charging_enable(chip) == true) {
                         oppo_chg_turn_off_charging(chip);
                 }
@@ -3787,38 +1977,14 @@ void oppo_charger_detect_check(struct oppo_chg_chip *chip)
         }
 }
 
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
-static void oppo_save_ui_soc(struct oppo_chg_chip *chip)
-{
-    char *substr;
-	static int save_num = -1;
-
-	if (save_num == -1) {
-		substr = strstr(boot_command_line, "save_soc=");
-	    if(NULL == substr) {
-			save_num = 0;
-		} else {
-			substr += strlen("save_soc=");
-			if (strncmp(substr, "1", 1) == 0) {
-				save_num = 1;
-			} else
-				save_num = 0;
-		}
-	}
-
-	chip->smooth_switch = save_num;
-	pr_err("oppo_save_ui_soc = %d\n", chip->smooth_switch);
-}
-#endif
-
 #define RETRY_COUNTS        12
 static void oppo_chg_get_battery_data(struct oppo_chg_chip *chip)
 {
         static int ui_soc_cp_flag = 0;
         static int soc_load = 0;
         int remain_100_thresh = 97;
-        static int retry_counts = 0;        
+        static int retry_counts = 0;
 
         if (oppo_vooc_get_fastchg_started() == true) {
                 chip->batt_volt = oppo_gauge_get_prev_batt_mvolts()/1000;
@@ -3836,32 +2002,27 @@ static void oppo_chg_get_battery_data(struct oppo_chg_chip *chip)
                 chip->batt_rm = oppo_gauge_get_remaining_capacity();
         }
 
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
         chip->charger_volt = chip->chg_ops->get_charger_volt();
 		if(chip->smooth_switch)
 			chip->smooth_soc = chip->soc * 99 / 95;
 		else
 			chip->smooth_soc = chip->soc;
-#endif
         if (ui_soc_cp_flag == 0) {
                 if ((chip->soc < 0 || chip->soc > 100) && retry_counts < RETRY_COUNTS) {
-                        charger_xlog_printk(CHG_LOG_CRTI,
-                                "[Battery]oppo_chg_get_battery_data,chip->soc[%d],retry_counts[%d]\n",
+                        pr_debug("[Battery]oppo_chg_get_battery_data,chip->soc[%d],retry_counts[%d]\n",
                                 chip->soc, retry_counts);
                         retry_counts++;
                         chip->soc = 50;
                         goto next;
-                }                
+                }
 
                 ui_soc_cp_flag = 1;
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
                 if((chip->chg_ops->get_rtc_soc() > 100) || (chip->chg_ops->get_rtc_soc() <= 0))
                         soc_load = chip->soc;
                 else
                         soc_load = chip->chg_ops->get_rtc_soc();
-#endif
                 chip->soc_load = soc_load;
                 if ((chip->soc < 0 || chip->soc > 100) && soc_load > 0 && soc_load <= 100) {
                         chip->soc = soc_load;
@@ -3878,17 +2039,14 @@ static void oppo_chg_get_battery_data(struct oppo_chg_chip *chip)
                         } else {
                                 remain_100_thresh = 97;
                         }
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
                         if (chip->smooth_soc < soc_load) {
-#endif
                                 if (soc_load == 100 && chip->soc > remain_100_thresh) {
                                         chip->ui_soc = soc_load;
                                 } else {
                                         chip->ui_soc = soc_load - 1;
                                 }
                         } else {
-#ifdef VENDOR_EDIT
 /* Ji.Xu@BSP.CHG.Basic, 2019/5/14, xj Add battery curve optimization*/
 								if(chip->external_gauge) {
 									if(soc_load == 100)
@@ -3900,7 +2058,6 @@ static void oppo_chg_get_battery_data(struct oppo_chg_chip *chip)
 								} else {
 									chip->ui_soc = soc_load;
 								}
-#endif
                         }
                 } else {
                         chip->ui_soc = chip->soc;
@@ -3908,13 +2065,12 @@ static void oppo_chg_get_battery_data(struct oppo_chg_chip *chip)
                                 chip->ui_soc = 0;
                         }
                 }
-                charger_xlog_printk(CHG_LOG_CRTI, "[Battery]oppo_chg_get_battery_data,soc_load = %d,soc = %d,ui_soc = %d\n",
+                pr_debug("[Battery]oppo_chg_get_battery_data,soc_load = %d,soc = %d,ui_soc = %d\n",
 				soc_load, chip->soc, chip->ui_soc);
         }
 next:
         return;
 }
-
 
 /*need to extend it*/
 static void oppo_chg_set_aicl_point(struct oppo_chg_chip *chip)
@@ -3928,23 +2084,6 @@ static void oppo_chg_set_aicl_point(struct oppo_chg_chip *chip)
 static void oppo_chg_check_aicl_input_limit(struct oppo_chg_chip *chip)
 {
         static int aicl_delay_count = 0;
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        if (chip->charging_state == CHARGING_STATUS_FAIL || chip->batt_full == true
-                || ((chip->tbatt_status != BATTERY_STATUS__NORMAL) && (chip->tbatt_status != BATTERY_STATUS__LITTLE_COOL_TEMP))
-                || chip->ui_soc > 85 || oppo_vooc_get_fastchg_started() == true) {
-                aicl_delay_count = 0;
-                return;
-        }
-
-        if (aicl_delay_count > AICL_DELAY_15MIN) {
-                aicl_delay_count = 0;
-                if (oppo_vooc_get_allow_reading() == true) {
-                        oppo_chg_set_input_current_limit(chip);
-                }
-        } else {
-                aicl_delay_count++;
-        }
-#else
         if (chip->charging_state == CHARGING_STATUS_FAIL || chip->batt_full == true
                 || ((chip->tbatt_status != BATTERY_STATUS__NORMAL) && (chip->tbatt_status != BATTERY_STATUS__LITTLE_COOL_TEMP))
                 || ((chip->ui_soc > 85) && (chip->pmic_spmi.aicl_suspend == false)) || oppo_vooc_get_fastchg_started() == true) {
@@ -3963,7 +2102,7 @@ static void oppo_chg_check_aicl_input_limit(struct oppo_chg_chip *chip)
                         chip->chg_ops->rerun_aicl(chip);
                         oppo_chg_set_input_current_limit(chip);
                 }
-                charger_xlog_printk(CHG_LOG_CRTI, "chip->charger_volt=%d\n", chip->charger_volt);
+                pr_debug("chip->charger_volt=%d\n", chip->charger_volt);
         } else {
                 aicl_delay_count++;
         }
@@ -3978,16 +2117,12 @@ static void oppo_chg_check_aicl_input_limit(struct oppo_chg_chip *chip)
                 oppo_chg_set_input_current_limit(chip);
                 chip->pmic_spmi.hc_mode_flag = true;
         }
-#endif
 }
 
 static void oppo_chg_aicl_check(struct oppo_chg_chip *chip)
 {
         if (oppo_vooc_get_fastchg_started() == false) {
                 oppo_chg_set_aicl_point(chip);
-#ifdef CONFIG_MTK_PMIC_CHIP_MT6353
-                return;
-#endif
                 oppo_chg_check_aicl_input_limit(chip);
         }
 }
@@ -3995,35 +2130,31 @@ static void oppo_chg_aicl_check(struct oppo_chg_chip *chip)
 static void oppo_chg_protection_check(struct oppo_chg_chip *chip)
 {
         if (false == oppo_chg_check_tbatt_is_good(chip)) {
-                chg_err("oppo_chg_check_tbatt_is_good func ,false!\n");
                 oppo_chg_voter_charging_stop(chip, CHG_STOP_VOTER__BATTTEMP_ABNORMAL);
         } else {
                 if ((chip->stop_voter & CHG_STOP_VOTER__BATTTEMP_ABNORMAL) == CHG_STOP_VOTER__BATTTEMP_ABNORMAL) {
-                        charger_xlog_printk(CHG_LOG_CRTI, "oppo_chg_check_tbatt_is_good func ,true! To Normal\n");
+                        pr_debug("oppo_chg_check_tbatt_is_good func ,true! To Normal\n");
                         oppo_chg_voter_charging_start(chip, CHG_STOP_VOTER__BATTTEMP_ABNORMAL);
                 }
         }
 
         if (false == oppo_chg_check_vchg_is_good(chip)) {
-                chg_err("oppo_chg_check_vchg_is_good func ,false!\n");
                 oppo_chg_voter_charging_stop(chip, CHG_STOP_VOTER__VCHG_ABNORMAL);
         } else {
                 if ((chip->stop_voter & CHG_STOP_VOTER__VCHG_ABNORMAL) == CHG_STOP_VOTER__VCHG_ABNORMAL) {
-                        charger_xlog_printk(CHG_LOG_CRTI, "oppo_chg_check_vchg_is_good func ,true! To Normal\n");
+                        pr_debug("oppo_chg_check_vchg_is_good func ,true! To Normal\n");
                         oppo_chg_voter_charging_start(chip, CHG_STOP_VOTER__VCHG_ABNORMAL);
                 }
         }
 
 #ifdef FEATURE_VBAT_PROTECT
         if (false == oppo_chg_check_vbatt_is_good(chip)) {
-                chg_err("oppo_chg_check_vbatt_is_good func ,false!\n");
                 oppo_chg_voter_charging_stop(chip, CHG_STOP_VOTER__VBAT_TOO_HIGH);
         }
 #endif
 
 /*#ifndef OPPO_CMCC_TEST*/
         if (false == oppo_chg_check_time_is_good(chip)) {
-                chg_err("oppo_chg_check_time_is_good func ,false!\n");
                 oppo_chg_voter_charging_stop(chip, CHG_STOP_VOTER__MAX_CHGING_TIME);
         }
 /*#endif*/
@@ -4049,17 +2180,16 @@ static void oppo_chg_protection_check(struct oppo_chg_chip *chip)
         }
 }
 
-
 static void battery_notify_tbat_check(struct oppo_chg_chip *chip)
 {
         static int count_removed = 0, count_high = 0;
         if (BATTERY_STATUS__HIGH_TEMP == chip->tbatt_status) {
                 count_high++;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] bat_temp(%d), BATTERY_STATUS__HIGH_TEMP count[%d]\n", chip->temperature, count_high);
+                pr_debug("[BATTERY] bat_temp(%d), BATTERY_STATUS__HIGH_TEMP count[%d]\n", chip->temperature, count_high);
                 if (chip->charger_exist && count_high > 10) {
                         count_high = 11;
                         chip->notify_code |= 1 << NOTIFY_BAT_OVER_TEMP;
-                        charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] bat_temp(%d) > 55'C\n", chip->temperature);
+                        pr_debug("[BATTERY] bat_temp(%d) > 55'C\n", chip->temperature);
                 }
         } else {
                 count_high = 0;
@@ -4068,17 +2198,17 @@ static void battery_notify_tbat_check(struct oppo_chg_chip *chip)
         if (BATTERY_STATUS__LOW_TEMP == chip->tbatt_status) {
                 if (chip->charger_exist) {
                         chip->notify_code |= 1 << NOTIFY_BAT_LOW_TEMP;
-                        charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] bat_temp(%d) < -10'C\n", chip->temperature);
+                        pr_debug("[BATTERY] bat_temp(%d) < -10'C\n", chip->temperature);
                 }
         }
 
         if (BATTERY_STATUS__REMOVED == chip->tbatt_status) {
                 count_removed ++;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] bat_temp(%d), BATTERY_STATUS__REMOVED count[%d]\n", chip->temperature, count_removed);
+                pr_debug("[BATTERY] bat_temp(%d), BATTERY_STATUS__REMOVED count[%d]\n", chip->temperature, count_removed);
                 if (count_removed > 10) {
                         count_removed = 11;
                         chip->notify_code |= 1 << NOTIFY_BAT_NOT_CONNECT;
-                        charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] bat_temp(%d) < -19'C\n", chip->temperature);
+                        pr_debug("[BATTERY] bat_temp(%d) < -19'C\n", chip->temperature);
                 }
         } else {
                 count_removed = 0;
@@ -4089,7 +2219,7 @@ static void battery_notify_authenticate_check(struct oppo_chg_chip *chip)
 {
         if (!chip->authenticate) {
                 chip->notify_code |= 1 << NOTIFY_BAT_NOT_CONNECT;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] bat_authenticate is false!\n");
+                pr_debug("[BATTERY] bat_authenticate is false!\n");
         }
 }
 
@@ -4097,12 +2227,12 @@ static void battery_notify_vcharger_check(struct oppo_chg_chip *chip)
 {
         if (CHARGER_STATUS__VOL_HIGH == chip->vchg_status) {
                 chip->notify_code |= 1 << NOTIFY_CHARGER_OVER_VOL;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] check_charger_off_vol(%d) > 5800mV\n", chip->charger_volt);
+                pr_debug("[BATTERY] check_charger_off_vol(%d) > 5800mV\n", chip->charger_volt);
         }
 
         if (CHARGER_STATUS__VOL_LOW == chip->vchg_status) {
                 chip->notify_code |= 1 << NOTIFY_CHARGER_LOW_VOL;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] check_charger_off_vol(%d) < 3400mV\n", chip->charger_volt);
+                pr_debug("[BATTERY] check_charger_off_vol(%d) < 3400mV\n", chip->charger_volt);
         }
 }
 
@@ -4110,7 +2240,7 @@ static void battery_notify_vbat_check(struct oppo_chg_chip *chip)
 {
         if (true == chip->vbatt_over) {
                 chip->notify_code |= 1 << NOTIFY_BAT_OVER_VOL;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] Battery is over VOL! Notify \n");
+                pr_debug("[BATTERY] Battery is over VOL! Notify \n");
         } else {
                 if ((chip->batt_full) && (chip->charger_exist)) {
                         if (chip->tbatt_status == BATTERY_STATUS__WARM_TEMP && chip->ui_soc != 100) {
@@ -4124,7 +2254,7 @@ static void battery_notify_vbat_check(struct oppo_chg_chip *chip)
                                         chip->notify_code |=  1 << NOTIFY_BAT_FULL;
                                 }
                         }
-                        charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] FULL,tbatt_status:%d,notify_code:%d\n",
+                        pr_debug("[BATTERY] FULL,tbatt_status:%d,notify_code:%d\n",
                                 chip->tbatt_status, chip->notify_code);
                 }
         }
@@ -4134,7 +2264,7 @@ static void battery_notify_max_charging_time_check(struct oppo_chg_chip *chip)
 {
         if (true == chip->chging_over_time) {
                 chip->notify_code |= 1 << NOTIFY_CHGING_OVERTIME;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] Charging is OverTime!Notify \n");
+                pr_debug("[BATTERY] Charging is OverTime!Notify \n");
         }
 }
 
@@ -4142,30 +2272,29 @@ static void battery_notify_short_c_battery_check(struct oppo_chg_chip *chip)
 {
         if (chip->short_c_batt.err_code == SHORT_C_BATT_STATUS__CV_ERR_CODE1) {
                 chip->notify_code |= 1 << NOTIFY_SHORT_C_BAT_CV_ERR_CODE1;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] battery is short circuit! err_code1!\n");
+                pr_debug("[BATTERY] battery is short circuit! err_code1!\n");
         }
 
         if (chip->short_c_batt.err_code == SHORT_C_BATT_STATUS__FULL_ERR_CODE2) {
                 chip->notify_code |= 1 << NOTIFY_SHORT_C_BAT_FULL_ERR_CODE2;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] battery is short circuit! err_code2!\n");
+                pr_debug("[BATTERY] battery is short circuit! err_code2!\n");
                 }
 
         if (chip->short_c_batt.err_code == SHORT_C_BATT_STATUS__FULL_ERR_CODE3) {
                 chip->notify_code |= 1 << NOTIFY_SHORT_C_BAT_FULL_ERR_CODE3;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] battery is short circuit! err_code3!\n");
+                pr_debug("[BATTERY] battery is short circuit! err_code3!\n");
         }
 
         if (chip->short_c_batt.err_code == SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE4) {
                 chip->notify_code |= 1 << NOTIFY_SHORT_C_BAT_DYNAMIC_ERR_CODE4;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] battery is short circuit! err_code4!\n");
+                pr_debug("[BATTERY] battery is short circuit! err_code4!\n");
         }
 
         if (chip->short_c_batt.err_code == SHORT_C_BATT_STATUS__DYNAMIC_ERR_CODE5) {
                 chip->notify_code |= 1 << NOTIFY_SHORT_C_BAT_DYNAMIC_ERR_CODE5;
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] battery is short circuit! err_code5!\n");
+                pr_debug("[BATTERY] battery is short circuit! err_code5!\n");
         }
 }
-
 
 static void battery_notify_flag_check(struct oppo_chg_chip *chip)
 {
@@ -4193,8 +2322,6 @@ static void battery_notify_flag_check(struct oppo_chg_chip *chip)
                 chip->notify_flag = 0;
         }
 }
-
-
 
 static void oppo_chg_battery_notify_check(struct oppo_chg_chip *chip)
 {
@@ -4255,7 +2382,7 @@ static bool oppo_chg_soc_reduce_slow_when_1(struct oppo_chg_chip *chip)
                 reduce_count = 0;
         }
 
-        charger_xlog_printk(CHG_LOG_CRTI, "batt_vol:%d, reduce_count:%d\n", chip->batt_volt, reduce_count);
+        pr_debug("batt_vol:%d, reduce_count:%d\n", chip->batt_volt, reduce_count);
         if (reduce_count > reduce_count_limit) {
                 reduce_count = reduce_count_limit + 1;
                 return true;
@@ -4300,7 +2427,7 @@ static void oppo_chg_update_ui_soc(struct oppo_chg_chip *chip)
                 soc_down_limit = SOC_SYNC_DOWN_RATE_15S;
                 vbatt_too_low = true;
                 vbatt_lowerthan_3300mv = true;
-                charger_xlog_printk(CHG_LOG_CRTI, "batt_volt:%d, vbatt_too_low:%d\n", chip->batt_volt, vbatt_too_low);
+                pr_debug("batt_volt:%d, vbatt_too_low:%d\n", chip->batt_volt, vbatt_too_low);
         }
         if (chip->batt_full) {
                 soc_up_limit = SOC_SYNC_UP_RATE_60S;
@@ -4329,7 +2456,7 @@ static void oppo_chg_update_ui_soc(struct oppo_chg_chip *chip)
                         chip->prop_status = POWER_SUPPLY_STATUS_FULL;
                 }
                 if (chip->ui_soc != ui_soc_pre) {
-                        charger_xlog_printk(CHG_LOG_CRTI, "full ui_soc:%d,smooth_soc:%d,soc:%d,up_limit:%d\n", chip->ui_soc, chip->smooth_soc, chip->soc, soc_up_limit);
+                        pr_debug("full ui_soc:%d,smooth_soc:%d,soc:%d,up_limit:%d\n", chip->ui_soc, chip->smooth_soc, chip->soc, soc_up_limit);
                 }
         } else if (chip->charger_exist && chip->batt_exist && (CHARGING_STATUS_FAIL != chip->charging_state) && chip->mmi_chg && (chip->stop_chg == 1 || chip->charger_type == 5)) {
                 chip->sleep_tm_sec = 0;
@@ -4358,7 +2485,7 @@ static void oppo_chg_update_ui_soc(struct oppo_chg_chip *chip)
 				else if(chip->smooth_soc >= 100 && chip->soc < 100)
 					chip->ui_soc = 99;
                 if (chip->ui_soc != ui_soc_pre) {
-                        charger_xlog_printk(CHG_LOG_CRTI, "charging ui_soc:%d,smooth_soc:%d,soc:%d,down_limit:%d,up_limit:%d\n",
+                        pr_debug("charging ui_soc:%d,smooth_soc:%d,soc:%d,down_limit:%d,up_limit:%d\n",
                                 chip->ui_soc, chip->smooth_soc, chip->soc, soc_down_limit, soc_up_limit);
                 }
         } else {
@@ -4398,7 +2525,7 @@ static void oppo_chg_update_ui_soc(struct oppo_chg_chip *chip)
                         }
                 }
                 if (chip->ui_soc != ui_soc_pre) {
-                        charger_xlog_printk(CHG_LOG_CRTI, "discharging ui_soc:%d,smooth_soc:%d,soc:%d,down_limit:%d,sleep_tm:%ld\n",
+                        pr_debug("discharging ui_soc:%d,smooth_soc:%d,soc:%d,down_limit:%d,sleep_tm:%ld\n",
                                 chip->ui_soc, chip->smooth_soc, chip->soc, soc_down_limit, sleep_tm);
                 }
         }
@@ -4414,7 +2541,7 @@ static void oppo_chg_update_ui_soc(struct oppo_chg_chip *chip)
                 ui_soc_pre = chip->ui_soc;
                 chip->chg_ops->set_rtc_soc(chip->ui_soc);
                 if (chip->chg_ops->get_rtc_soc() != chip->ui_soc) {
-                        /*charger_xlog_printk(CHG_LOG_CRTI, "set soc fail:[%d, %d], try again...\n", chip->ui_soc, chip->chg_ops->get_rtc_soc());*/
+                        /*pr_debug("set soc fail:[%d, %d], try again...\n", chip->ui_soc, chip->chg_ops->get_rtc_soc());*/
                         chip->chg_ops->set_rtc_soc(chip->ui_soc);
                 }
         }
@@ -4426,12 +2553,12 @@ static void fg_update(struct oppo_chg_chip *chip)
         static struct power_supply *bms_psy = NULL;
         if (!bms_psy) {
                 bms_psy = power_supply_get_by_name("bms");
-                charger_xlog_printk(CHG_LOG_CRTI, "bms_psy null\n");
+                pr_debug("bms_psy null\n");
         }
         if (bms_psy) {
                 if (chip->ui_soc != ui_soc_pre_fg) {
                         power_supply_changed(bms_psy);
-                        charger_xlog_printk(CHG_LOG_CRTI, "ui_soc:%d, soc:%d, ui_soc_pre:%d \n", chip->ui_soc, chip->soc, ui_soc_pre_fg);
+                        pr_debug("ui_soc:%d, soc:%d, ui_soc_pre:%d \n", chip->ui_soc, chip->soc, ui_soc_pre_fg);
                 }
                 if (chip->ui_soc != ui_soc_pre_fg) {
                         ui_soc_pre_fg = chip->ui_soc;
@@ -4446,18 +2573,11 @@ static void battery_update(struct oppo_chg_chip *chip)
         if (chip->fg_bcl_poll) {
                 fg_update(chip);
         }
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
         power_supply_changed(chip->batt_psy);
-#else
-        power_supply_changed(&chip->batt_psy);
-#endif
 }
 
 static void oppo_chg_battery_update_status(struct oppo_chg_chip *chip)
 {
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        usb_update(chip);
-#endif
         battery_update(chip);
 }
 
@@ -4474,14 +2594,7 @@ static void oppo_chg_get_chargerid_voltage(struct oppo_chg_chip *chip)
         if (oppo_vooc_get_vooc_switch_val() == 1) {
                 if (chip->chargerid_volt_got == false) {
                         chip->chg_ops->set_chargerid_switch_val(chip, 1);
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-                        if (oppo_vooc_get_fastchg_started() == false){
-                                oppo_vooc_switch_mode(NORMAL_CHARGER_MODE);
-                        }
-                        usleep_range(100000, 110000);
-#else
                         usleep_range(20000, 22000);
-#endif
                         chip->chargerid_volt = chip->chg_ops->get_chargerid_volt(chip);
                         chip->chargerid_volt_got = true;
                 } else {
@@ -4494,11 +2607,7 @@ static void oppo_chg_get_chargerid_voltage(struct oppo_chg_chip *chip)
         } else if (oppo_vooc_get_vooc_switch_val() == 0) {
                 if (chip->chargerid_volt_got == false) {
                         chip->chg_ops->set_chargerid_switch_val(chip, 1);
-#if defined(CONFIG_OPPO_CHARGER_MTK6763) || defined(CONFIG_OPPO_CHARGER_MTK6771)
-                        usleep_range(100000, 110000);
-#else 
                         usleep_range(20000, 22000);
-#endif
                         chip->chargerid_volt = chip->chg_ops->get_chargerid_volt(chip);
                         chip->chargerid_volt_got = true;
                         if (chip->vooc_project == false) {
@@ -4512,7 +2621,7 @@ static void oppo_chg_get_chargerid_voltage(struct oppo_chg_chip *chip)
                         }
                 }
         } else {
-                charger_xlog_printk(CHG_LOG_CRTI, "do nothing\n");
+                pr_debug("do nothing\n");
         }
 }
 
@@ -4525,29 +2634,24 @@ static void oppo_chg_chargerid_switch_check(struct oppo_chg_chip *chip)
 static void oppo_chg_fast_switch_check(struct oppo_chg_chip *chip)
 {
         if (oppo_short_c_batt_is_prohibit_chg(chip)) {
-                charger_xlog_printk(CHG_LOG_CRTI, " short_c_battery, return\n");
+                pr_debug(" short_c_battery, return\n");
                 return;
         }
 
         if (chip->mmi_chg == 0) {
-                charger_xlog_printk(CHG_LOG_CRTI, " mmi_chg,return\n");
+                pr_debug(" mmi_chg,return\n");
                 return;
         }
 
-        if(chip->usb_enum_enable && chip->usb_enum_type != USB_ENUM_TIMEOUT){
-                chg_debug(" usb_enum:%d, usb_switch_vooc false,wait for a mount\n", chip->usb_enum_type);
-                return ;
-        }
-
         if (chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP) {
-                /*charger_xlog_printk(CHG_LOG_CRTI, " fast_chg_started:%d\n",oppo_vooc_get_fastchg_started());*/
+                /*pr_debug(" fast_chg_started:%d\n",oppo_vooc_get_fastchg_started());*/
                 if (oppo_vooc_get_fastchg_started() == false) {
                         oppo_vooc_switch_fast_chg();
                 }
                 if (!oppo_vooc_get_fastchg_started() && !oppo_vooc_get_fastchg_dummy_started()) {
                         reset_mcu_delay++;
                         if (reset_mcu_delay == RESET_MCU_DELAY_15S) {
-                                charger_xlog_printk(CHG_LOG_CRTI, "  reset mcu again\n");
+                                pr_debug("  reset mcu again\n");
                                 oppo_vooc_set_ap_clk_high();
                                 oppo_vooc_reset_mcu();
                         } else if (reset_mcu_delay > RESET_MCU_DELAY_15S) {
@@ -4627,7 +2731,7 @@ static bool oppo_chg_check_vbatt_is_full_by_sw(struct oppo_chg_chip *chip)
                         if (vbat_counts_sw > FULL_COUNTS_SW * 2) {
                                 vbat_counts_sw = 0;
                                 ret_sw = true;
-                                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] Battery full by sw when icharging>=0!!\n");
+                                pr_debug("[BATTERY] Battery full by sw when icharging>=0!!\n");
                         }
                 } else {
                         vbat_counts_sw = 0;
@@ -4651,7 +2755,7 @@ static bool oppo_chg_check_vbatt_is_full_by_sw(struct oppo_chg_chip *chip)
         }
 
         if (ret_sw == true || ret_hw == true) {
-                charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY] Battery full by sw[%s] !!\n", (ret_sw == true) ? "S" : "H");
+                pr_debug("[BATTERY] Battery full by sw[%s] !!\n", (ret_sw == true) ? "S" : "H");
                 ret_sw = ret_hw = false;
                 return true;
         } else {
@@ -4697,92 +2801,16 @@ static void oppo_chg_check_status_full(struct oppo_chg_chip *chip)
 
 static void oppo_chg_kpoc_power_off_check(struct oppo_chg_chip *chip)
 {
-#ifdef CONFIG_MTK_KERNEL_POWER_OFF_CHARGING
-        if (chip->boot_mode == KERNEL_POWER_OFF_CHARGING_BOOT || chip->boot_mode == LOW_POWER_OFF_CHARGING_BOOT) {       /*vbus < 2.5V*/
-                if ((chip->chg_ops->check_chrdet_status() == false) && (chip->charger_volt < 2500)) {
-                        if ((oppo_vooc_get_fastchg_to_normal() == false) && (oppo_vooc_get_fastchg_to_warm() == false)
-                                && (oppo_vooc_get_adapter_update_status() != ADAPTER_FW_NEED_UPDATE)
-                                && (oppo_vooc_get_btb_temp_over() == false)) {
-                                charger_xlog_printk(CHG_LOG_CRTI, "[pmic_thread_kthread]Unplug Charger/USB In Kernel Power Off Charging Mode Shutdown OS!\n");
-                                chip->chg_ops->set_power_off();
-                        }
-                }
-        }
-#endif
-}
-
-static void oppo_chg_print_log(struct oppo_chg_chip *chip)
-{
-/* wenbin.liu@SW.Bsp.Driver, 2016/02/29  Add for log tag*/
-        charger_xlog_printk(CHG_LOG_CRTI, " CHGR[ %d / %d / %d / %d / %d ], BAT[ %d / %d / %d / %d / %d / %d ], GAUGE[ %d / %d / %d / %d / %d / %d / %d ], "
-                "STATUS[ 0x%x / %d / %d / %d / %d / 0x%x ], OTHER[ %d / %d / %d / %d / %d/ %d ]\n",
-        chip->charger_exist, chip->charger_type, chip->charger_volt, chip->prop_status, chip->boot_mode,
-        chip->batt_exist, chip->batt_full, chip->chging_on, chip->in_rechging, chip->charging_state, chip->total_time,
-        chip->temperature, chip->batt_volt, chip->icharging, chip->soc, chip->ui_soc, chip->soc_load, chip->batt_rm,
-        chip->vbatt_over, chip->chging_over_time, chip->vchg_status, chip->tbatt_status, chip->stop_voter, chip->notify_code,
-        chip->otg_switch, chip->mmi_chg, chip->boot_reason, chip->boot_mode, chip->chargerid_volt, chip->chargerid_volt_got);
-
-
-#ifdef CONFIG_OPPO_EMMC_LOG
-/*Jingchun.Wang@BSP.Kernel.Debug, 2016/12/21,*/
-/*add for emmc log*/
-        kernel_emmclog_print(" CHGR[ %d / %d / %d / %d / %d ], BAT[ %d / %d / %d / %d / %d / %d ], GAUGE[ %d / %d / %d / %d / %d / %d / %d ], "
-                "STATUS[ 0x%x / %d / %d / %d / %d / 0x%x ], OTHER[ %d / %d / %d / %d / %d/ %d ]\n",
-        chip->charger_exist, chip->charger_type, chip->charger_volt, chip->prop_status, chip->boot_mode,
-        chip->batt_exist, chip->batt_full, chip->chging_on, chip->in_rechging, chip->charging_state, chip->total_time,
-        chip->temperature, chip->batt_volt, chip->icharging, chip->soc, chip->ui_soc, chip->soc_load, chip->batt_rm,
-        chip->vbatt_over, chip->chging_over_time, chip->vchg_status, chip->tbatt_status, chip->stop_voter, chip->notify_code,
-        chip->otg_switch, chip->mmi_chg, chip->boot_reason, chip->boot_mode, chip->chargerid_volt, chip->chargerid_volt_got);
-#endif /*CONFIG_OPPO_EMMC_LOG*/
-
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        oppo_vooc_print_log();
-#endif
-}
-#define CHARGER_ABNORMAL_DETECT_TIME 24
-static void oppo_chg_critical_log(struct oppo_chg_chip *chip)
-{
-        static int chg_abnormal_count = 0;
-
-        if (chip->charger_exist) {
-                if (chip->stop_voter == 0 && chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP
-                        && chip->soc <= 75 && chip->icharging >= -20) {
-                        chg_abnormal_count++;
-                        if (chg_abnormal_count >= CHARGER_ABNORMAL_DETECT_TIME) {
-                                chg_abnormal_count = CHARGER_ABNORMAL_DETECT_TIME;
-                                charger_abnormal_log = CRITICAL_LOG_UNABLE_CHARGING;
-                        }
-                        charger_xlog_printk(CHG_LOG_CRTI, " unable charging, count=%d\n", chg_abnormal_count);
-                } else {
-                                chg_abnormal_count = 0;
-                }
-                if ((chip->stop_voter & CHG_STOP_VOTER__BATTTEMP_ABNORMAL) == CHG_STOP_VOTER__BATTTEMP_ABNORMAL) {
-                        charger_abnormal_log = CRITICAL_LOG_BATTTEMP_ABNORMAL;
-                } else if ((chip->stop_voter & CHG_STOP_VOTER__VCHG_ABNORMAL) == CHG_STOP_VOTER__VCHG_ABNORMAL) {
-                        charger_abnormal_log = CRITICAL_LOG_VCHG_ABNORMAL;
-                } else if ((chip->stop_voter & CHG_STOP_VOTER__VBAT_TOO_HIGH) == CHG_STOP_VOTER__VBAT_TOO_HIGH) {
-                        charger_abnormal_log = CRITICAL_LOG_VBAT_TOO_HIGH;
-                } else if ((chip->stop_voter & CHG_STOP_VOTER__MAX_CHGING_TIME) == CHG_STOP_VOTER__MAX_CHGING_TIME) {
-                        charger_abnormal_log = CRITICAL_LOG_CHARGING_OVER_TIME;
-                } else {
-                        /*do nothing*/
-                }
-        } else {
-                charger_abnormal_log = 0;
-        }
 }
 
 static void oppo_chg_other_thing(struct oppo_chg_chip *chip)
 {
         if (oppo_vooc_get_allow_reading() == true) {
                 chip->chg_ops->kick_wdt(chip);
-                chip->chg_ops->dump_registers(chip);
         }
         if (chip->charger_exist) {
                 chip->total_time += OPPO_CHG_UPDATE_INTERVAL_SEC;
         }
-        oppo_chg_print_log(chip);
-        oppo_chg_critical_log(chip);
 }
 
 #define IBATT_COUNT        10
@@ -4940,7 +2968,7 @@ static void oppo_chg_ibatt_check_and_set(struct oppo_chg_chip *chip)
                 } else if (current_adapt < 103) {/*(512*20%)*/
                         current_adapt = 103;
                 }
-                charger_xlog_printk(CHG_LOG_CRTI, "charging_current_write_fast[%d] step[%d]\n", current_adapt, current_step);
+                pr_debug("charging_current_write_fast[%d] step[%d]\n", current_adapt, current_step);
                 chip->chg_ops->charging_current_write_fast(chip, current_adapt);
                 ibatt_count = 0;
                 average_current = 0;
@@ -4967,8 +2995,7 @@ static void oppo_chg_update_work(struct work_struct *work)
         }
         oppo_chg_ibatt_check_and_set(chip);
 
-        /* oppo_chg_short_c_battery_check(chip); */
-        wake_up_process(chip->shortc_thread);
+        oppo_chg_short_c_battery_check(chip);
 
         oppo_chg_battery_update_status(chip);
 
@@ -5124,33 +3151,6 @@ int oppo_chg_show_vooc_logo_ornot(void)
         }
 }
 
-bool get_otg_switch(void)
-{
-        if (!g_charger_chip) {
-                return 0;
-        } else {
-                return g_charger_chip->otg_switch;
-        }
-}
-
-#ifdef CONFIG_OPPO_CHARGER_MTK
-bool oppo_chg_get_otg_online(void)
-{
-        if (!g_charger_chip) {
-                return 0;
-        } else {
-                return g_charger_chip->otg_online;
-        }
-}
-
-void oppo_chg_set_otg_online(bool online)
-{
-        if (g_charger_chip) {
-                g_charger_chip->otg_online = online;
-        }
-}
-#endif
-
 bool oppo_chg_get_batt_full(void)
 {
         if (!g_charger_chip) {
@@ -5169,7 +3169,6 @@ bool oppo_chg_get_rechging_status(void)
         }
 }
 
-
 bool oppo_chg_check_chip_is_null(void)
 {
         if (!g_charger_chip) {
@@ -5179,17 +3178,11 @@ bool oppo_chg_check_chip_is_null(void)
         }
 }
 
-#ifdef CONFIG_OPPO_CHARGER_MTK6763
-extern CHARGER_TYPE MTK_CHR_Type_num;
-#endif
 void oppo_chg_set_charger_type_unknown(void)
 {
         if (g_charger_chip) {
                 g_charger_chip->charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
         }
-#ifdef CONFIG_OPPO_CHARGER_MTK6763
-        MTK_CHR_Type_num = CHARGER_UNKNOWN;
-#endif
 }
 
 void oppo_chg_disable_adjust_fv(void)
@@ -5223,94 +3216,9 @@ void oppo_chg_clear_chargerid_info(void)
         }
 }
 
-void oppo_set_usb_shell_ctrl(int value)
-{
-        if(g_charger_chip && g_charger_chip->usb_shell_ctrl == false){
-                return ;
-        }
-
-        if (g_charger_chip && g_charger_chip->chg_ops->set_usb_shell_ctrl_val) {
-                g_charger_chip->chg_ops->set_usb_shell_ctrl_val(g_charger_chip, value);
-        }
-}
-int oppo_get_usb_shell_ctrl(void)
-{
-        if(g_charger_chip && g_charger_chip->usb_shell_ctrl == false){
-                return -1;
-        }
-
-        if (g_charger_chip && g_charger_chip->chg_ops->get_usb_shell_ctrl_val) {
-                return g_charger_chip->chg_ops->get_usb_shell_ctrl_val(g_charger_chip);
-        } else {
-                chg_err(" oppo_get_user_shell_ctrl NULL,return\n");
-                return -1;
-        }
-}
-
-
-#if defined(CONFIG_OPPO_CHARGER_MTK6771)
-
-void oppo_usb_enum_detected(void)
-{
-        if(g_charger_chip == NULL){
-                chg_debug(" call\n");
-                return;
-        } else if (g_charger_chip->usb_enum_enable) {
-                if (!g_charger_chip->chg_ops->check_chrdet_status()) {
-                        chg_debug("check_chrdet_status off when usb configure,ignore\n");
-                        return;
-                }
-                g_charger_chip->usb_enum_type = USB_ENUM_DETECTED;
-                g_charger_chip->usb_enum_timeout = false;
-                g_charger_chip->charger_type = POWER_SUPPLY_TYPE_USB;
-                oppo_chg_battery_update_status(g_charger_chip);
-                hrtimer_cancel(&g_charger_chip->usb_enum_hrtimer);
-                chg_debug(" call \n");
-        } else {
-                chg_debug("usb_enum not enable\n");
-        }
-}
-
-int oppo_get_usb_enum_type(void)
-{
-        if(g_charger_chip == NULL){
-                chg_debug(" call,usb_enum\n");
-                return USB_ENUM_DEFAULT;
-        } else if (!g_charger_chip->usb_enum_enable){
-                return USB_ENUM_DISABLE;
-        } else {
-                return g_charger_chip->usb_enum_type;
-        }
-}
-void oppo_clear_usb_enum_status(void)
-{
-        if(g_charger_chip == NULL){
-                chg_debug(" null,call,usb_enum\n");
-                return;
-        }
-
-        if(g_charger_chip->usb_enum_enable){
-                g_charger_chip->usb_enum_type = USB_ENUM_DEFAULT;
-                g_charger_chip->usb_enum_timeout = false;
-                hrtimer_cancel(&g_charger_chip->usb_enum_hrtimer);
-                chg_debug(" call,usb_enum\n");
-        }
-}
-#endif
-
 int oppo_is_rf_ftm_mode(void)
 {
         int boot_mode = get_boot_mode();
-#ifdef CONFIG_OPPO_CHARGER_MTK
-        if (boot_mode == META_BOOT || boot_mode == FACTORY_BOOT
-                || boot_mode == ADVMETA_BOOT || boot_mode == ATE_FACTORY_BOOT) {
-                chg_debug(" boot_mode:%d, return\n",boot_mode);
-                return true;
-        } else {
-                chg_debug(" boot_mode:%d, return false\n",boot_mode);
-                return false;
-        }
-#else
         if (boot_mode == MSM_BOOT_MODE__RF || boot_mode == MSM_BOOT_MODE__WLAN|| boot_mode == MSM_BOOT_MODE__FACTORY) {
                 chg_debug(" boot_mode:%d, return\n",boot_mode);
                 return true;
@@ -5318,7 +3226,6 @@ int oppo_is_rf_ftm_mode(void)
                 chg_debug(" boot_mode:%d, return false\n",boot_mode);
                 return false;
         }
-#endif
 }
 
 #define OPPO_TBATT_HIGH_PWROFF_COUNT            (18)
@@ -5373,19 +3280,10 @@ static int oppo_tbatt_power_off_kthread(void *arg)
         return 0;
 }
 
-int oppo_tbatt_power_off_task_init(struct oppo_chg_chip *chip)
+static int oppo_tbatt_power_off_task_init(struct oppo_chg_chip *chip)
 {
-        if (!chip) {
-                return -1;
-        }
-		chip->tbatt_pwroff_task = kthread_create(oppo_tbatt_power_off_kthread, chip, "tbatt_pwroff");
-		if(chip->tbatt_pwroff_task){
-			    wake_up_process(chip->tbatt_pwroff_task);
-		}else{
-                chg_err("ERROR: chip->tbatt_pwroff_task creat fail\n");
-                return -1;
-		}
-        return 0;
+        chip->tbatt_pwroff_task = kthread_run(oppo_tbatt_power_off_kthread, chip, "tbatt_pwroff");
+        return PTR_ERR_OR_ZERO(chip->tbatt_pwroff_task);
 }
 
 void oppo_tbatt_power_off_task_wakeup(void)
@@ -5394,4 +3292,3 @@ void oppo_tbatt_power_off_task_wakeup(void)
         wake_up_interruptible(&oppo_tbatt_pwroff_wq);
         return;
 }
-
