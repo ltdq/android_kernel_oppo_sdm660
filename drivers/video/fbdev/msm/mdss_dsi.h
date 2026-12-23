@@ -477,6 +477,7 @@ struct mdss_dsi_ctrl_pdata {
 	struct backlight_device *raw_bd;
 #endif
 	struct backlight_device *external_bd;
+	bool incell_power_retained;
 	u32 pclk_rate;
 	u32 byte_clk_rate;
 	u32 pclk_rate_bkp;

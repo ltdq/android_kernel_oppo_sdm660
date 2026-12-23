@@ -15,6 +15,7 @@
 #include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/i2c.h>
+#include <linux/input/oppo_touchpanel.h>
 #include <linux/slab.h>
 #include <linux/task_work.h>
 #include <linux/rtc.h>
@@ -1273,12 +1274,9 @@ static void tp_freq_hop_simulate(struct touchpanel_data *ts, int freq_hop_freq)
  */
 int tp_gesture_enable_flag(void)
 {
-    if (!g_tp || !g_tp->is_incell_panel)
-        return LCD_POWER_OFF;
+    struct touchpanel_data *ts = READ_ONCE(g_tp);
 
-    TPD_INFO("g_tp->gesture_enable is %d\n", g_tp->gesture_enable);
-
-    return (g_tp->gesture_enable > 0) ? LCD_POWER_ON : LCD_POWER_OFF;
+    return ts && ts->is_incell_panel && READ_ONCE(ts->gesture_enable) > 0;
 }
 
 /*

@@ -9,6 +9,7 @@
 #include <linux/of_device.h>
 #include <linux/of_gpio.h>
 #include <linux/gpio.h>
+#include <linux/input/oppo_touchpanel.h>
 #include <linux/err.h>
 #include <linux/regulator/consumer.h>
 #include <linux/clk.h>
@@ -374,6 +375,15 @@ static int mdss_dsi_panel_power_off(struct mdss_panel_data *pdata)
 	}
 #endif
 
+	/* The R63452 and S3320 share their bias rails and reset sequence. */
+	if (ctrl_pdata->bklt_ctrl == BL_EXTERNAL &&
+	    !pdata->panel_info.panel_dead && system_state == SYSTEM_RUNNING &&
+	    tp_gesture_enable_flag()) {
+		ctrl_pdata->incell_power_retained = true;
+		return 0;
+	}
+
+	ctrl_pdata->incell_power_retained = false;
 	ret = mdss_dsi_panel_reset(pdata, 0);
 	if (ret) {
 		pr_warn("%s: Panel reset failed. rc=%d\n", __func__, ret);
@@ -426,6 +436,10 @@ static int mdss_dsi_panel_power_on(struct mdss_panel_data *pdata)
 	}
 #endif
 
+	/* The previous blank kept our regulator votes and GPIO requests. */
+	if (ctrl_pdata->incell_power_retained)
+		goto reset;
+
 	ret = msm_dss_enable_vreg(
 		ctrl_pdata->panel_power_data.vreg_config,
 		ctrl_pdata->panel_power_data.num_vreg, 1);
@@ -440,6 +454,7 @@ static int mdss_dsi_panel_power_on(struct mdss_panel_data *pdata)
 		return ret;
 	}
 
+reset:
 	/*
 	 * If continuous splash screen feature is enabled, then we need to
 	 * request all the GPIOs that have already been configured in the
