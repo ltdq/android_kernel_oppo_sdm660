@@ -154,6 +154,8 @@
 #define ADRENO_QUIRK_MMU_SECURE_CB_ALT BIT(9)
 /* Do explicit mode control of cx gdsc */
 #define ADRENO_QUIRK_CX_GDSC BIT(10)
+/* PFP firmware needs hardware RPTR writeback */
+#define ADRENO_QUIRK_LEGACY_RPTR BIT(11)
 
 /* Flags to control command packet settings */
 #define KGSL_CMD_FLAGS_NONE             0
@@ -1190,6 +1192,12 @@ ADRENO_TARGET(a510, ADRENO_REV_A510)
 ADRENO_TARGET(a512, ADRENO_REV_A512)
 ADRENO_TARGET(a530, ADRENO_REV_A530)
 ADRENO_TARGET(a540, ADRENO_REV_A540)
+
+static inline bool adreno_legacy_rptr(struct adreno_device *adreno_dev)
+{
+	return adreno_is_a512(adreno_dev) &&
+		ADRENO_QUIRK(adreno_dev, ADRENO_QUIRK_LEGACY_RPTR);
+}
 
 static inline int adreno_is_a530v2(struct adreno_device *adreno_dev)
 {

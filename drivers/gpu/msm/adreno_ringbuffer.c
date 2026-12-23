@@ -205,6 +205,13 @@ int adreno_ringbuffer_submit_spin_nosync(struct adreno_ringbuffer *rb,
 	return adreno_spin_idle(adreno_dev, timeout);
 }
 
+static bool adreno_needs_where_am_i(struct adreno_device *adreno_dev)
+{
+	return !adreno_is_a3xx(adreno_dev) &&
+		!ADRENO_FEATURE(adreno_dev, ADRENO_APRIV) &&
+		!adreno_legacy_rptr(adreno_dev);
+}
+
 /*
  * adreno_ringbuffer_submit_spin() - Submit the cmds and wait until GPU is idle
  * @rb: Pointer to ringbuffer
@@ -223,9 +230,7 @@ int adreno_ringbuffer_submit_spin(struct adreno_ringbuffer *rb,
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	unsigned int *cmds;
 
-	/* GPUs which support APRIV feature doesn't require a WHERE_AM_I */
-	if (ADRENO_FEATURE(adreno_dev, ADRENO_APRIV) ||
-			adreno_is_a3xx(adreno_dev))
+	if (!adreno_needs_where_am_i(adreno_dev))
 		return adreno_ringbuffer_submit_spin_nosync(rb, time, timeout);
 
 	cmds = adreno_ringbuffer_allocspace(rb, 3);
@@ -367,8 +372,11 @@ int adreno_ringbuffer_probe(struct adreno_device *adreno_dev)
 	int status = -ENOMEM;
 
 	if (!adreno_is_a3xx(adreno_dev)) {
-		unsigned int priv =
-			KGSL_MEMDESC_RANDOM | KGSL_MEMDESC_PRIVILEGED;
+		unsigned int priv = KGSL_MEMDESC_RANDOM;
+
+		/* A512 hardware writeback uses an unprivileged transaction. */
+		if (!adreno_legacy_rptr(adreno_dev))
+			priv |= KGSL_MEMDESC_PRIVILEGED;
 
 		status = kgsl_allocate_global(device, &device->scratch,
 				PAGE_SIZE, 0, priv, "scratch");
@@ -571,8 +579,7 @@ adreno_ringbuffer_addcmds(struct adreno_ringbuffer *rb,
 	if (gpudev->preemption_post_ibsubmit &&
 			adreno_is_preemption_enabled(adreno_dev))
 		total_sizedwords += 10;
-	else if (!adreno_is_a3xx(adreno_dev) &&
-			!ADRENO_FEATURE(adreno_dev, ADRENO_APRIV))
+	else if (adreno_needs_where_am_i(adreno_dev))
 		total_sizedwords += 3;
 
 	/*
@@ -780,8 +787,7 @@ adreno_ringbuffer_addcmds(struct adreno_ringbuffer *rb,
 				adreno_is_preemption_enabled(adreno_dev))
 		ringcmds += gpudev->preemption_post_ibsubmit(adreno_dev,
 			ringcmds);
-	else if (!adreno_is_a3xx(adreno_dev) &&
-			!ADRENO_FEATURE(adreno_dev, ADRENO_APRIV)) {
+	else if (adreno_needs_where_am_i(adreno_dev)) {
 		*ringcmds++ = cp_packet(adreno_dev, CP_WHERE_AM_I, 2);
 		ringcmds += cp_gpuaddr(adreno_dev, ringcmds,
 				SCRATCH_RPTR_GPU_ADDR(device, rb->id));

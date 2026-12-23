@@ -230,6 +230,9 @@ Optional Properties:
 				Should be "speed_bin", "gaming_bin"
 
 GPU Quirks:
+- qcom,gpu-quirk-legacy-rptr:
+				Use hardware RPTR writeback for A512 firmware
+				without CP_WHERE_AM_I support.
 - qcom,gpu-quirk-two-pass-use-wfi:
 				Signal the GPU to set Set TWOPASSUSEWFI bit in
 				PC_DBG_ECO_CNTL (5XX and 6XX only)

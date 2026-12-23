@@ -797,6 +797,7 @@ static struct {
 			"qcom,gpu-quirk-limit-uche-gbif-rw" },
 	{ ADRENO_QUIRK_MMU_SECURE_CB_ALT, "qcom,gpu-quirk-mmu-secure-cb-alt" },
 	{ ADRENO_QUIRK_CX_GDSC, "qcom,gpu-quirk-cx-gdsc" },
+	{ ADRENO_QUIRK_LEGACY_RPTR, "qcom,gpu-quirk-legacy-rptr" },
 };
 
 static struct device_node *
