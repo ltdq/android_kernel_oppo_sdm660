@@ -94,9 +94,7 @@ struct oppo_vooc_chip {
         int                dpdm_switch_mode;
 /* wenbin.liu@BSP.CHG.Vooc, 2016/10/20*/
 /* Add for vooc batt 4.40*/
-        bool               batt_type_4400mv;
         bool               vooc_fw_check;
-        int                vooc_fw_type;
         int                vooc_low_temp;
 
 		struct mutex pinctrl_mutex;

@@ -25,7 +25,6 @@
 #include "oppo_vooc_fw.h"
 
 #define ERASE_COUNT 192 /*0x8800-0x9FFF*/
-#define READ_COUNT 191
 
 #define STM8S_BLOCK_SIZE 32
 #define STM8S_RECORD_SIZE (2 + STM8S_BLOCK_SIZE)
@@ -33,6 +32,67 @@
 #define STM8S_LAST_ADDR 0x9fe0
 
 static struct oppo_vooc_chip *the_chip;
+
+static int stm8s_select_firmware(struct oppo_vooc_chip *chip)
+{
+	struct device_node *node = chip->dev->of_node;
+	u32 type = VOOC_FW_TYPE_STM8S_4400_ORI, low_temp = 165;
+	const u8 *image;
+	unsigned int size, off, expected;
+	int rc;
+
+	if (!of_property_read_bool(node, "qcom,oppo_batt_4400mv"))
+		return -EINVAL;
+
+	/* The stock 16103 and 16118 DTBs omit both optional properties. */
+	if (of_find_property(node, "qcom,vooc-fw-type", NULL)) {
+		rc = of_property_read_u32(node, "qcom,vooc-fw-type", &type);
+		if (rc)
+			return rc;
+	}
+	if (of_find_property(node, "qcom,vooc-low-temp", NULL)) {
+		rc = of_property_read_u32(node, "qcom,vooc-low-temp", &low_temp);
+		if (rc || low_temp > INT_MAX)
+			return -EINVAL;
+	}
+	chip->vooc_low_temp = low_temp;
+
+	switch (type) {
+	case VOOC_FW_TYPE_STM8S_4400_ORI:
+		image = Stm8s_firmware_data_4400mv;
+		size = sizeof(Stm8s_firmware_data_4400mv);
+		break;
+	case VOOC_FW_TYPE_STM8S_4400_AVOID_FG_I2C_ERR:
+		image = Stm8s_fw_data_4400_avoid_fg_i2c_err;
+		size = sizeof(Stm8s_fw_data_4400_avoid_fg_i2c_err);
+		break;
+	case VOOC_FW_TYPE_STM8S_4400_AVOID_OVER_TEMP:
+		image = Stm8s_fw_data_4400_avoid_over_temp;
+		size = sizeof(Stm8s_fw_data_4400_avoid_over_temp);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	/* The program is contiguous, followed by a gap and a validity row. */
+	if (size < 2 * STM8S_RECORD_SIZE || size % STM8S_RECORD_SIZE ||
+	    image[2] != 0x82 || image[size - 2] != 0x55 || image[size - 1] != 0x34)
+		return -EINVAL;
+	expected = STM8S_FIRST_ADDR;
+	for (off = 0; off < size - STM8S_RECORD_SIZE; off += STM8S_RECORD_SIZE) {
+		if (expected >= STM8S_LAST_ADDR ||
+		    get_unaligned_le16(image + off) != expected)
+			return -EINVAL;
+		expected += STM8S_BLOCK_SIZE;
+	}
+	if (get_unaligned_le16(image + off) != STM8S_LAST_ADDR)
+		return -EINVAL;
+
+	chip->firmware_data = image;
+	chip->fw_data_count = size;
+	chip->fw_data_version = image[size - 4];
+	return 0;
+}
 
 static int stm8s_set_addr(struct i2c_client *client, u16 addr)
 {
@@ -50,15 +110,13 @@ static int stm8s_read(struct i2c_client *client, u8 reg, u8 len, u8 *buf)
 	return rc == len ? 0 : -EIO;
 }
 
-/* The bootloader auto-increments after each 16-byte read. Images may
- * skip erased blocks, but always end with the version record at 0x9fe0.
- */
+/* The bootloader auto-increments after each 16-byte read. */
 static int stm8s_verify(struct oppo_vooc_chip *chip, bool last)
 {
 	const u8 *record = chip->firmware_data;
 	u8 data[STM8S_BLOCK_SIZE];
 	u16 addr = last ? STM8S_LAST_ADDR : STM8S_FIRST_ADDR;
-	int count = last ? 1 : READ_COUNT;
+	int count = last ? 1 : chip->fw_data_count / STM8S_RECORD_SIZE - 1;
 	int rc, i;
 
 	if (last)
@@ -68,7 +126,7 @@ static int stm8s_verify(struct oppo_vooc_chip *chip, bool last)
 		return rc;
 	msleep(last ? 2 : 10);
 
-	for (i = 0; i < count; i++, addr += STM8S_BLOCK_SIZE) {
+	for (i = 0; i < count; i++) {
 		rc = stm8s_read(chip->client, 0x03, 16, data);
 		if (rc)
 			return rc;
@@ -76,10 +134,8 @@ static int stm8s_verify(struct oppo_vooc_chip *chip, bool last)
 		rc = stm8s_read(chip->client, 0x03, 16, data + 16);
 		if (rc)
 			return rc;
-		if (get_unaligned_le16(record) != addr)
-			continue;
 		if (memcmp(record + 2, data, sizeof(data)))
-			return -EILSEQ;
+			return -EUCLEAN;
 		record += STM8S_RECORD_SIZE;
 	}
 	return 0;
@@ -146,7 +202,7 @@ static int stm8s_fw_update(struct oppo_vooc_chip *chip)
 		if (rc)
 			goto done;
 		rc = stm8s_verify(chip, false);
-		if (rc != -EILSEQ || attempt == 3)
+		if (rc != -EUCLEAN || attempt == 3)
 			break;
 		chip->mcu_update_ing = false;
 		opchg_set_reset_active(chip);
@@ -201,7 +257,7 @@ static void stm8s_fw_check_then_recover(struct oppo_vooc_chip *chip)
 		update_result = stm8s_verify(chip, false);
 		if (!update_result)
 			update_result = stm8s_verify(chip, true);
-		if (update_result == -EILSEQ)
+		if (update_result == -EUCLEAN)
 			stm8s_fw_update(chip);
 		else if (update_result)
 			dev_err(chip->dev,
@@ -285,39 +341,14 @@ static int stm8s_driver_probe(struct i2c_client *client,
 
 	mutex_init(&chip->pinctrl_mutex);
 
-	/* wenbin.liu@BSP.CHG.Vooc, 2016/10/20
-**    Modify for vooc batt 4.40   */
-	oppo_vooc_fw_type_dt(chip);
-	if (chip->batt_type_4400mv) {
-		chip->firmware_data = Stm8s_firmware_data_4400mv;
-		chip->fw_data_count = sizeof(Stm8s_firmware_data_4400mv);
-	} else {
-		chip->firmware_data = Stm8s_firmware_data_4350mv;
-		chip->fw_data_count = sizeof(Stm8s_firmware_data_4350mv);
-	}
-	if (chip->vooc_fw_type == VOOC_FW_TYPE_STM8S_4400_AVOID_FAKE_ADAPTER) {
-		chip->firmware_data = Stm8s_fw_data_4400_avoid_fake_adapter;
-		chip->fw_data_count =
-			sizeof(Stm8s_fw_data_4400_avoid_fake_adapter);
-	} else if (chip->vooc_fw_type ==
-		   VOOC_FW_TYPE_STM8S_4400_AVOID_FG_I2C_ERR) {
-		chip->firmware_data = Stm8s_fw_data_4400_avoid_fg_i2c_err;
-		chip->fw_data_count =
-			sizeof(Stm8s_fw_data_4400_avoid_fg_i2c_err);
-	} else if (chip->vooc_fw_type ==
-		   VOOC_FW_TYPE_STM8S_4400_AVOID_OVER_TEMP) {
-		chip->firmware_data = Stm8s_fw_data_4400_avoid_over_temp;
-		chip->fw_data_count =
-			sizeof(Stm8s_fw_data_4400_avoid_over_temp);
-	} else if (chip->vooc_fw_type ==
-		   VOOC_FW_TYPE_STM8S_4400_AVOID_FG_I2C_ERR_3880MAH) {
-		chip->firmware_data =
-			Stm8s_fw_data_4400_avoid_fg_i2c_err_3880mah;
-		chip->fw_data_count =
-			sizeof(Stm8s_fw_data_4400_avoid_fg_i2c_err_3880mah);
+	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_I2C_BLOCK))
+		return -EOPNOTSUPP;
+	rc = stm8s_select_firmware(chip);
+	if (rc) {
+		dev_err(chip->dev, "Invalid STM8S image or profile: %d\n", rc);
+		return rc;
 	}
 
-	chip->fw_data_version = chip->firmware_data[chip->fw_data_count - 4];
 	chip->vops = &oppo_stm8s_ops;
 	rc = oppo_vooc_gpio_dt_init(chip);
 	if (rc)

@@ -42,33 +42,6 @@ static int oppo_vooc_get_gpio(struct device *dev, const char *name, int *gpio)
 	return devm_gpio_request(dev, *gpio, name);
 }
 
-/* wenbin.liu@BSP.CHG.Vooc, 2016/10/20 **
-**      Add for vooc batt 4.40         */
-void oppo_vooc_fw_type_dt(struct oppo_vooc_chip *chip)
-{
-	struct device_node *node = chip->dev->of_node;
-	int rc;
-
-	chip->batt_type_4400mv =
-		of_property_read_bool(node, "qcom,oppo_batt_4400mv");
-	rc = of_property_read_u32(node, "qcom,vooc-fw-type",
-				  &chip->vooc_fw_type);
-	if (rc) {
-		chip->vooc_fw_type = VOOC_FW_TYPE_INVALID;
-	} else {
-		chg_debug(" check OK, batt_type_4400 is %d\n",
-			  chip->batt_type_4400mv);
-	}
-
-	rc = of_property_read_u32(node, "qcom,vooc-low-temp",
-				  &chip->vooc_low_temp);
-	if (rc) {
-		chip->vooc_low_temp = 165;
-	} else {
-		chg_debug("qcom,vooc-low-temp is %d\n", chip->vooc_low_temp);
-	}
-}
-
 int oppo_vooc_gpio_dt_init(struct oppo_vooc_chip *chip)
 {
 	struct vooc_gpio_control *gpio = &chip->vooc_gpio;
