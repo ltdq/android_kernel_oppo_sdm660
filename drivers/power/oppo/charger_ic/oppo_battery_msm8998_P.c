@@ -6085,6 +6085,7 @@ static enum power_supply_property smb2_batt_props[] = {
 /* Ji.Xu@BSP.CHG.Basic, 2018/12/5, xj Add charge_full node for CTS test*/
 	POWER_SUPPLY_PROP_CHARGE_FULL,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	/*add current for cts test by wenbin.liu*/
 	POWER_SUPPLY_PROP_CURRENT_MAX,
@@ -6308,11 +6309,11 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 			val->intval = -1;
 		break;
 
+	case POWER_SUPPLY_PROP_CYCLE_COUNT:
 	case POWER_SUPPLY_PROP_BATTERY_CC:
-		if (oppo)
-			val->intval = oppo->batt_cc;
-		else
-			val->intval = -1;
+		val->intval = READ_ONCE(oppo->batt_cc);
+		if (val->intval < 0)
+			return -ENODATA;
 		break;
 /* Ji.Xu@BSP.CHG.Basic, 2018/12/5, xj Add charge_full node for CTS test*/
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
@@ -9206,6 +9207,7 @@ static int smb2_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
+	oppo_chip->batt_cc = -ENODATA;
 	rc = smb2_init_batt_psy(chip);
 	if (rc < 0) {
 		pr_err("Couldn't initialize batt psy rc=%d\n", rc);

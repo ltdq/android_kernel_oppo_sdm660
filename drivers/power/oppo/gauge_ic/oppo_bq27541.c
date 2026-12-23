@@ -116,33 +116,24 @@ static int bq27541_i2c_txsubcmd_onebyte(u8 cmd, u8 value)
 }
 
 /* OPPO 2013-08-24 wangjc Add begin for add adc interface. */
-static int bq27541_get_battery_cc(void)    /*  sjc20150105  */
+static int bq27541_get_battery_cc(void)
 {
-	int ret = 0;
-        int cc = 0;
+	struct bms_bq27541 *di = bq27541_di;
+	int ret, cycles;
 
-        if (!bq27541_di) {
-                return 0;
-        }
-        if (atomic_read(&bq27541_di->suspended) == 1) {
-                return bq27541_di->cc_pre;
-        }
-        if (oppo_vooc_get_allow_reading() == true) {
-                ret = bq27541_read_i2c(bq27541_di->cmd_addr.reg_cc, &cc);
-                if (ret) {
-                        dev_err_ratelimited(bq27541_di->dev, "error reading cc.\n");
-                        return ret;
-                }
-        } else {
-                if (bq27541_di->cc_pre) {
-                        return bq27541_di->cc_pre;
-                } else {
-                        return 0;
-                }
-        }
+	/* The BQ27411 has no cycle counter in its standard command set. */
+	if (!di || di->cmd_addr.reg_cc == BQ27541_BQ27411_CMD_INVALID)
+		return -ENODATA;
 
-        bq27541_di->cc_pre = cc;
-        return cc;
+	if (atomic_read(&di->suspended) || !oppo_vooc_get_allow_reading())
+		return di->cc_pre;
+
+	ret = bq27541_read_i2c(di->cmd_addr.reg_cc, &cycles);
+	if (ret)
+		return ret;
+
+	di->cc_pre = cycles;
+	return cycles;
 }
 
 static int bq27541_get_battery_fcc(void)        /*  sjc20150105  */
@@ -1006,6 +997,7 @@ static int bq27541_driver_probe(struct i2c_client *client, const struct i2c_devi
                 new_client = NULL;
                 return ret;
         }
+        di->cc_pre = -ENODATA;
         di->soc_pre = 50;
         di->batt_vol_pre = 3800000;
         di->current_pre = 0;
