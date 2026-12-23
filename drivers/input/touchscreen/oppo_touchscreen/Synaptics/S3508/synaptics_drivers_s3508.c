@@ -1476,7 +1476,7 @@ static fw_update_state synaptics_fw_update(void *chip_data, const struct firmwar
     uint8_t bootloder_id[10];
     uint16_t block, firmware, configuration;
     uint32_t CURRENT_FIRMWARE_ID = 0, FIRMWARE_ID = 0;
-    unsigned char productid[8];
+    unsigned char productid[9];
     const uint8_t *Config_Data = NULL;
     const uint8_t *Firmware_Data = NULL;
     struct image_header_data header;
@@ -1490,30 +1490,35 @@ static fw_update_state synaptics_fw_update(void *chip_data, const struct firmwar
     TPD_INFO("%s is called\n", __func__);
 
     //step 1:fill Fw related header, get all data.
-    synaptics_parse_header(&header, fw->data);
-    if ((header.firmware_size + header.config_size + 0x100) > (uint32_t)fw->size) {
-        TPD_DEBUG("firmware_size + config_size + 0x100 > data_len data_len = %d \n", (uint32_t)fw->size);
-        return FW_NO_NEED_UPDATE;
+    if (!synaptics_parse_header(&header, fw, "S3508")) {
+        dev_err(&chip_info->client->dev, "Invalid S3508 firmware image\n");
+        return FW_UPDATE_FATAL;
     }
     Firmware_Data = fw->data + 0x100;
     Config_Data = Firmware_Data + header.firmware_size;
 
     //step 2:Get FW version from IC && determine whether we need get into update flow.
     ret = touch_i2c_write_byte(chip_info->client, 0xff, 0x0);
+    if (ret < 0)
+        return FW_UPDATE_ERROR;
     ret = touch_i2c_read_block(chip_info->client, chip_info->reg_info.F34_FLASH_CTRL_BASE, 4, buf);
+    if (ret < 0)
+        return FW_UPDATE_ERROR;
     CURRENT_FIRMWARE_ID = (buf[0] << 24)|(buf[1] << 16)|(buf[2] << 8)|buf[3];
     FIRMWARE_ID = (Config_Data[0] << 24)|(Config_Data[1] << 16)|(Config_Data[2] << 8)|Config_Data[3];
     TPD_INFO("CURRENT TP FIRMWARE ID is 0x%x, FIRMWARE IMAGE ID is 0x%x\n", CURRENT_FIRMWARE_ID, FIRMWARE_ID);
 
-    ret = touch_i2c_write_byte(chip_info->client, 0xff, 0x0);
-    ret = touch_i2c_read_block(chip_info->client, chip_info->reg_info.F01_RMI_QUERY_BASE + 11, 8, productid);
-    productid[7] = '\0';
-    TPD_INFO("%s: TP PROCUDTID is %s\n", __func__, productid);
-
     if (!force) {
-        if ((CURRENT_FIRMWARE_ID == FIRMWARE_ID) || !strstr(productid, "s3508")) {
+        if (CURRENT_FIRMWARE_ID == FIRMWARE_ID)
             return FW_NO_NEED_UPDATE;
-        }
+        ret = touch_i2c_read_block(chip_info->client,
+                                   chip_info->reg_info.F01_RMI_QUERY_BASE + 11,
+                                   sizeof(productid) - 1, productid);
+        if (ret < 0)
+            return FW_UPDATE_ERROR;
+        productid[sizeof(productid) - 1] = '\0';
+        if (strncasecmp((const char *)productid, "S3508", 5))
+            return FW_NO_NEED_UPDATE;
     }
 
     //step 3:init needed params

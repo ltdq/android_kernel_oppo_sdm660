@@ -252,9 +252,16 @@ int synaptics_parse_header_v2(struct image_info *image_info, const unsigned char
 }
 
 /**********************************RMI Firmware Parse Funtion*****************************************/
-void synaptics_parse_header(struct image_header_data *header, const unsigned char *fw_image)
+bool synaptics_parse_header(struct image_header_data *header,
+			    const struct firmware *fw, const char *product)
 {
-    struct image_header *data = (struct image_header *)fw_image;
+    const struct image_header *data;
+
+    if (!fw || fw->size < 0x100)
+        return false;
+    data = (const struct image_header *)fw->data;
+    if (strncasecmp((const char *)data->product_id, product, strlen(product)))
+        return false;
 
     header->checksum = extract_uint_le(data->checksum);
     TPD_DEBUG(" checksume is %x", header->checksum);
@@ -290,7 +297,14 @@ void synaptics_parse_header(struct image_header_data *header, const unsigned cha
     if (header->contains_firmware_id)
         header->firmware_id = extract_uint_le(data->firmware_id);
 
-    return;
+    /* F34 uses 16-byte blocks and 16-bit block numbers. */
+    return header->firmware_size && header->config_size &&
+           IS_ALIGNED(header->firmware_size, 16) &&
+           IS_ALIGNED(header->config_size, 16) &&
+           header->firmware_size / 16 <= U16_MAX &&
+           header->config_size / 16 <= U16_MAX &&
+           header->firmware_size <= fw->size - 0x100 &&
+           header->config_size <= fw->size - 0x100 - header->firmware_size;
 }
 
 void synaptics_print_limit_v2(struct seq_file *s, struct touchpanel_data *ts, const struct firmware *fw)

@@ -216,7 +216,8 @@ struct synaptics_proc_operations {
 
 void synaptics_limit_read(struct seq_file *s, struct touchpanel_data *ts);
 int  synaptics_create_proc(struct touchpanel_data *ts, struct synaptics_proc_operations *syna_ops);
-void synaptics_parse_header(struct image_header_data *header, const unsigned char *fw_image);
+bool synaptics_parse_header(struct image_header_data *header,
+			    const struct firmware *fw, const char *product);
 int synaptics_parse_header_v2(struct image_info *image_info, const unsigned char *fw_image);
 int synaptics_get_limit_data(char *type, const unsigned char *fw_image);
 

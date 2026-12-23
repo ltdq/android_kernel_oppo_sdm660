@@ -1041,15 +1041,40 @@ void __attribute__((weak)) display_esd_check_enable_bytouchpanel(bool enable)
     return;
 }
 
+static int tp_request_firmware(struct touchpanel_data *ts,
+			       const struct firmware **fw)
+{
+	const char *name = ts->panel_data.fw_name;
+	char fae_name[MAX_FW_NAME_LENGTH];
+	const char *ext;
+	int ret, retry = 5;
+
+	if (!name || !*name)
+		return -ENODEV;
+
+	if (ts->fw_update_app_support) {
+		ext = strrchr(name, '.');
+		if (!ext)
+			return -EINVAL;
+
+		ret = snprintf(fae_name, sizeof(fae_name), "%.*s_FAE%s",
+			       (int)(ext - name), name, ext);
+		if (ret >= sizeof(fae_name))
+			return -ENAMETOOLONG;
+		name = fae_name;
+	}
+
+	do {
+		ret = request_firmware(fw, name, ts->dev);
+	} while (ret && --retry);
+	return ret;
+}
+
 static void tp_fw_update_work(struct work_struct *work)
 {
     const struct firmware *fw = NULL;
     int ret, fw_update_result = 0;
-    int count_tmp = 0, retry = 5;
-    char *p_node = NULL;
-    char *fw_name_fae = NULL;
-    char *postfix = "_FAE";
-    uint8_t copy_len = 0;
+    int count_tmp = 0;
 
     struct touchpanel_data *ts = container_of(work, struct touchpanel_data,
                                  fw_update_work);
@@ -1080,47 +1105,13 @@ static void tp_fw_update_work(struct work_struct *work)
 #endif
 
     if (ts->ts_ops->fw_update) {
-        do {
-            if(ts->firmware_update_type == 0 || ts->firmware_update_type == 1) {
-                if(ts->fw_update_app_support) {
-                    fw_name_fae = kzalloc(MAX_FW_NAME_LENGTH, GFP_KERNEL);
-                    if(fw_name_fae == NULL) {
-                        TPD_INFO("fw_name_fae kzalloc error!\n");
-                        goto EXIT;
-                    }
-                    p_node  = strstr(ts->panel_data.fw_name, ".");
-                    if(p_node == NULL) {
-                        TPD_INFO("p_node strstr error!\n");
-                        goto EXIT;
-                    }
-                    copy_len = p_node - ts->panel_data.fw_name;
-                    memcpy(fw_name_fae, ts->panel_data.fw_name, copy_len);
-                    strlcat(fw_name_fae, postfix, MAX_FW_NAME_LENGTH);
-                    strlcat(fw_name_fae, p_node, MAX_FW_NAME_LENGTH);
-                    TPD_INFO("fw_name_fae is %s\n", fw_name_fae);
-                    ret = request_firmware(&fw, fw_name_fae, ts->dev);
-                    if (!ret)
-                        break;
-                } else {
-                    ret = request_firmware(&fw, ts->panel_data.fw_name, ts->dev);
-                    if (!ret)
-                        break;
-                }
-            } else {
-                ret = request_firmware_select(&fw, ts->panel_data.fw_name, ts->dev);
-                if (!ret)
-                    break;
-            }
-        } while((ret < 0) && (--retry > 0));
-
-        TPD_INFO("retry times %d\n", 5 - retry);
-
+        ret = tp_request_firmware(ts, &fw);
         if (!ret || ts->is_noflash_ic) {
             do {
                 count_tmp++;
                 ret = ts->ts_ops->fw_update(ts->chip_data, fw, ts->force_update);
                 fw_update_result = ret;
-                if (ret == FW_NO_NEED_UPDATE) {
+                if (ret == FW_NO_NEED_UPDATE || ret == FW_UPDATE_FATAL) {
                     break;
                 }
 
@@ -1172,9 +1163,7 @@ EXIT:
         esd_handle_switch(&ts->esd_info, true);
     }
 
-    kfree(fw_name_fae);
-    fw_name_fae = NULL;
-    if (ts->int_mode == BANNABLE) {
+    if (!ts->irq_trigger_hdl_support && ts->int_mode == BANNABLE) {
         enable_irq(ts->irq);
     }
     mutex_unlock(&ts->mutex);
@@ -2300,13 +2289,20 @@ static const struct file_operations proc_noise_modetest_fops = {
 static ssize_t proc_fw_update_write(struct file *file, const char __user *page, size_t size, loff_t *lo)
 {
     struct touchpanel_data *ts = PDE_DATA(file_inode(file));
-    int val = 0;
-    int ret = 0;
-    char buf[4] = {0};
+    unsigned int val;
+    int ret;
+
     if (!ts)
-        return size;
-    if (size > 2)
-        return size;
+        return -ENODEV;
+
+    ret = kstrtouint_from_user(page, size, 10, &val);
+    if (ret)
+        return ret;
+    /* The factory image selector is not present on these boards. */
+    if (val == 2)
+        return -EOPNOTSUPP;
+    if (val > 1)
+        return -EINVAL;
 
 #ifdef CONFIG_TOUCHPANEL_MTK_PLATFORM
     if (ts->boot_mode == KERNEL_POWER_OFF_CHARGING_BOOT)
@@ -2318,15 +2314,8 @@ static ssize_t proc_fw_update_write(struct file *file, const char __user *page, 
         return size;
     }
 
-    if (copy_from_user(buf, page, size)) {
-        TPD_INFO("%s: read proc input error.\n", __func__);
-        return size;
-    }
-
-    sscanf(buf, "%d", &val);
-    ts->firmware_update_type = val;
-    if (!ts->force_update && ts->firmware_update_type != 2)
-        ts->force_update = !!val;
+    if (val)
+        ts->force_update = true;
 
     schedule_work(&ts->fw_update_work);
 
@@ -5558,7 +5547,6 @@ int register_common_touch_device(struct touchpanel_data *pdata)
     ts->skip_suspend_operate = false;
     ts->skip_reset_in_resume = false;
     ts->irq_slot = 0;
-    ts->firmware_update_type = 0;
     ts->report_point_first_enable = 0;//reporting point first ,when baseline error
     ts->resume_finished = 1;
     if(ts->is_noflash_ic) {

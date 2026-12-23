@@ -561,7 +561,6 @@ struct touchpanel_data {
     int force_update;                                   /*force update flag*/
     int max_num;                                        /*max muti-touch num supportted*/
     int irq_slot;                                       /*debug use, for print all finger's first touch log*/
-    int firmware_update_type;                           /*firmware_update_type: 0=check firmware version 1=force update; 2=for FAE debug*/
 
     tp_resume_order tp_resume_order;
     tp_suspend_order tp_suspend_order;
@@ -746,10 +745,6 @@ void esd_handle_switch(struct esd_information *esd_info, bool on);
 void clear_view_touchdown_flag(void);
 void tp_touch_btnkey_release(void);
 extern int tp_util_get_vendor(struct hw_resource *hw_res, struct panel_info *panel_data);
-__attribute__((weak)) int request_firmware_select(const struct firmware **firmware_p, const char *name, struct device *device)
-{
-    return 1;
-}
 __attribute__((weak)) int opticalfp_irq_handler(struct fp_underscreen_info *fp_tpinfo)
 {
     return 0;

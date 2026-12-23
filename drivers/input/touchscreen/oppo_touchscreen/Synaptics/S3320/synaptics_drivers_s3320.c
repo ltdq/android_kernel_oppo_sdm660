@@ -1450,17 +1450,20 @@ static fw_update_state synaptics_fw_update(void *chip_data, const struct firmwar
     TPD_INFO("%s is called\n", __func__);
 
     //step 1:fill Fw related header, get all data.
-    synaptics_parse_header(&header, fw->data);
-    if ((header.firmware_size + header.config_size + 0x100) > (uint32_t)fw->size) {
-        TPD_DEBUG("firmware_size + config_size + 0x100 > data_len data_len = %d \n", (uint32_t)fw->size);
-        return FW_NO_NEED_UPDATE;
+    if (!synaptics_parse_header(&header, fw, "S3320")) {
+        dev_err(&chip_info->client->dev, "Invalid S3320 firmware image\n");
+        return FW_UPDATE_FATAL;
     }
     Firmware_Data = fw->data + 0x100;
     Config_Data = Firmware_Data + header.firmware_size;
 
     //step 2:Get FW version from IC && determine whether we need get into update flow.
     ret = touch_i2c_write_byte(chip_info->client, 0xff, 0x0);
+    if (ret < 0)
+        return FW_UPDATE_ERROR;
     ret = touch_i2c_read_block(chip_info->client, chip_info->reg_info.F34_FLASH_CTRL_BASE, 4, buf);
+    if (ret < 0)
+        return FW_UPDATE_ERROR;
     CURRENT_FIRMWARE_ID = (buf[0] << 24)|(buf[1] << 16)|(buf[2] << 8)|buf[3];
     FIRMWARE_ID = (Config_Data[0] << 24)|(Config_Data[1] << 16)|(Config_Data[2] << 8)|Config_Data[3];
     TPD_INFO("CURRENT TP FIRMWARE ID is 0x%x, FIRMWARE IMAGE ID is 0x%x\n", CURRENT_FIRMWARE_ID, FIRMWARE_ID);
