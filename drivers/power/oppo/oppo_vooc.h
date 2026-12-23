@@ -17,15 +17,10 @@
 #define _OPPO_VOOC_H_
 
 #include <linux/workqueue.h>
-#include <linux/version.h>
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
-#include <linux/wakelock.h>
-#endif
 #include <linux/timer.h>
 #include <linux/slab.h>
 #include <soc/oppo/device_info.h>
 #include <soc/oppo/oppo_project.h>
-#include <linux/firmware.h>
 enum {
         VOOC_CHARGER_MODE,
         HEADPHONE_MODE,
@@ -72,12 +67,8 @@ struct oppo_vooc_chip {
         struct delayed_work              fastchg_work;
         struct delayed_work              delay_reset_mcu_work;
         struct delayed_work              check_adapter_out_work;
-        struct timer_list                watchdog;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
-        struct wake_lock                 vooc_wake_lock;
-#else
+        struct delayed_work              watchdog_work;
         struct wakeup_source			*vooc_ws;
-#endif
         struct power_supply              *batt_psy;
         int                pcb_version;
         bool               allow_reading;
@@ -107,16 +98,9 @@ struct oppo_vooc_chip {
         bool               vooc_fw_check;
         int                vooc_fw_type;
         int                vooc_low_temp;
-//PengNan@BSP.CHG.Vooc, 2018/02/28, add for vooc fw update.
-        int     fw_update_flag;
-        struct manufacture_info manufacture_info;
-        bool 	vooc_fw_update_newmethod;
-        char 	*fw_path;
+
 		struct mutex pinctrl_mutex;
 };
-#define MAX_FW_NAME_LENGTH        60
-#define MAX_DEVICE_VERSION_LENGTH 16
-#define MAX_DEVICE_MANU_LENGTH    60
 struct oppo_vooc_operations {
         int (*fw_update)(struct oppo_vooc_chip *chip);
         void (*fw_check_then_recover)(struct oppo_vooc_chip *chip);
@@ -126,7 +110,7 @@ struct oppo_vooc_operations {
         void (*set_data_sleep)(struct oppo_vooc_chip *chip);
         void (*set_clock_active)(struct oppo_vooc_chip *chip);
         void (*set_clock_sleep)(struct oppo_vooc_chip *chip);
-        void (*set_switch_mode)(struct oppo_vooc_chip *chip, int mode);
+        int (*set_switch_mode)(struct oppo_vooc_chip *chip, int mode);
         int (*get_gpio_ap_data)(struct oppo_vooc_chip *chip);
         int (*read_ap_data)(struct oppo_vooc_chip *chip);
         void (*reply_mcu_data)(struct oppo_vooc_chip *chip, int ret_info, int device_type);
@@ -137,7 +121,6 @@ struct oppo_vooc_operations {
         int (*get_reset_gpio_val)(struct oppo_vooc_chip *chip);
         int (*get_switch_gpio_val)(struct oppo_vooc_chip *chip);
         int (*get_ap_clk_gpio_val)(struct oppo_vooc_chip *chip);
-		int (*get_fw_version)(struct oppo_vooc_chip *chip);
 };
 
 struct oppo_adapter_chip {
@@ -147,10 +130,7 @@ struct oppo_adapter_chip {
         bool        rx_timeout;
         unsigned long uart_tx_gpio;
         unsigned long uart_rx_gpio;
-        char        *adapter_firmware_data;
-        unsigned int    adapter_fw_data_count;
-        bool        adapter_update_ing;
-        struct    oppo_adapter_operations    *vops;
+	const struct oppo_adapter_operations *vops;
 };
 
 struct oppo_adapter_operations {
@@ -158,12 +138,8 @@ struct oppo_adapter_operations {
                         unsigned long tx_pin, unsigned long rx_pin);
 };
 
-void oppo_vooc_init(struct oppo_vooc_chip *chip);
-void oppo_vooc_shedule_fastchg_work(void);
-void oppo_vooc_read_fw_version_init(struct oppo_vooc_chip *chip);
+int oppo_vooc_init(struct oppo_vooc_chip *chip);
 void oppo_vooc_fw_update_work_init(struct oppo_vooc_chip *chip);
-bool oppo_vooc_wake_fastchg_work(struct oppo_vooc_chip *chip);
-void oppo_vooc_print_log(void);
 void oppo_vooc_switch_mode(int mode);
 bool oppo_vooc_get_allow_reading(void);
 bool oppo_vooc_get_fastchg_started(void);
