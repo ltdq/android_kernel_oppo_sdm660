@@ -101,9 +101,6 @@ struct tfa98xx {
     unsigned int tapdet_profiles;    /* tapdet profile bitfield */
     bool tapdet_poll;        /* tapdet running on polling mode */
 
-    unsigned int rate_constraint_list[TFA98XX_NUM_RATES];
-    struct snd_pcm_hw_constraint_list rate_constraint;
-
     int reset_gpio;
     int power_gpio;
     int irq_gpio;

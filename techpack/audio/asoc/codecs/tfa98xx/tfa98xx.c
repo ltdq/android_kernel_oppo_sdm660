@@ -1074,19 +1074,19 @@ static void tfa98xx_debug_init(struct tfa98xx *tfa98xx, struct i2c_client *i2c)
 
     scnprintf(name, MAX_CONTROL_NAME, "%s-%x", i2c->name, i2c->addr);
     tfa98xx->dbg_dir = debugfs_create_dir(name, NULL);
-    debugfs_create_file("OTC", S_IRUGO|S_IWUGO, tfa98xx->dbg_dir,
+    debugfs_create_file("OTC", 0600, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_calib_otc_fops);
-    debugfs_create_file("MTPEX", S_IRUGO|S_IWUGO, tfa98xx->dbg_dir,
+    debugfs_create_file("MTPEX", 0600, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_calib_mtpex_fops);
-    debugfs_create_file("TEMP", S_IRUGO|S_IWUGO, tfa98xx->dbg_dir,
+    debugfs_create_file("TEMP", 0600, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_calib_temp_fops);
-    debugfs_create_file("calibrate", S_IRUGO|S_IWUGO, tfa98xx->dbg_dir,
+    debugfs_create_file("calibrate", 0600, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_calib_start_fops);
     debugfs_create_file("R", S_IRUGO, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_r_fops);
     debugfs_create_file("version", S_IRUGO, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_version_fops);
-    debugfs_create_file("dsp-state", S_IRUGO|S_IWUGO, tfa98xx->dbg_dir,
+    debugfs_create_file("dsp-state", 0600, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_dsp_state_fops);
     debugfs_create_file("accounting", S_IRUGO, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_accounting_fops);
@@ -2233,13 +2233,14 @@ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
 
     tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_FAIL;
 
-    if (!cont) {
-        pr_err("Failed to read %s\n", fw_name);
+    if (!cont || cont->size < sizeof(*container) ||
+        cont->size > TFA_MAX_CNT_LENGTH) {
+        dev_err(tfa98xx->dev, "Invalid %s size\n", fw_name);
+        release_firmware(cont);
         return;
     }
 
-    pr_info("loaded %s - size: %zu\n", fw_name,
-                    cont ? cont->size : 0);
+    pr_info("loaded %s - size: %zu\n", fw_name, cont->size);
 
     container = kzalloc(cont->size, GFP_KERNEL);
     if (!container) {
@@ -2258,7 +2259,12 @@ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
     pr_debug("%.8s\n", container->type);
     pr_debug("%d ndev\n", container->ndev);
     pr_debug("%d nprof\n", container->nprof);
-    tfa_load_cnt(container, container_size);
+    if (tfa_load_cnt(container, container_size) != tfa_error_ok) {
+        dev_err(tfa98xx->dev, "Invalid %s container\n", fw_name);
+        kfree(container);
+        container = NULL;
+        return;
+    }
 
     /* register codec with dsp */
     tfa98xx->handle = tfa98xx_register_dsp(tfa98xx);
@@ -2571,42 +2577,13 @@ static int tfa98xx_startup(struct snd_pcm_substream *substream,
 {
     struct snd_soc_component *component = dai->component;
     struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
-    unsigned int sr;
-    int len, prof, nprof = tfaContMaxProfile(0), idx = 0;
 
-    char *basename = NULL;
-
-    if (NULL == substream->runtime) {
-        pr_err("runtime is NULL.\n");
+    if (!substream->runtime)
         return 0;
-    }
+    if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK)
+        return -ENODEV;
 
-    basename = devm_kzalloc(tfa98xx->component->dev,
-            MAX_CONTROL_NAME, GFP_KERNEL);
-    if (!basename)
-        return -ENOMEM;
-
-    /* copy profile name into basename until the . */
-    get_profile_basename(basename, tfaContProfileName(tfa98xx->handle, tfa98xx_profile));
-    len = strlen(basename);
-
-    /* loop over all profiles and get the supported samples rate(s) from
-     * the profiles with the same basename
-     */
-    for (prof = 0; prof < nprof; prof++) {
-        if (0 == strncmp(basename, tfaContProfileName(tfa98xx->handle, prof), len)) {
-            /* Check which sample rate is supported with current profile,
-             * and enforce this.
-             */
-            sr = tfa98xx_get_profile_sr(tfa98xx->handle, prof);
-            if (!sr)
-                dev_info(component->dev,
-                    "Unable to identify supported sample rate\n");
-            tfa98xx->rate_constraint_list[idx++] = sr;
-            tfa98xx->rate_constraint.count += 1;
-        }
-    }
-
+    /* hw_params selects the profile for the requested ASRC rate. */
     return snd_pcm_hw_constraint_list(substream->runtime, 0,
                    SNDRV_PCM_HW_PARAM_RATE,
                    &constraints_12_24);
@@ -2675,6 +2652,9 @@ static int tfa98xx_hw_params(struct snd_pcm_substream *substream,
     pr_info("Requested rate: %d, sample size: %d, physical size: %d\n",
             rate, snd_pcm_format_width(params_format(params)),
             snd_pcm_format_physical_width(params_format(params)));
+
+    if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK)
+        return -ENODEV;
 
     /* check if samplerate is supported for this mixer profile */
     prof_idx = get_profile_id_for_sr(tfa98xx_mixer_profile, rate);
@@ -2789,10 +2769,6 @@ static int tfa98xx_probe(struct snd_soc_component *component)
     struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     int ret;
 
-    tfa98xx->rate_constraint.list = &tfa98xx->rate_constraint_list[0];
-    tfa98xx->rate_constraint.count =
-        ARRAY_SIZE(tfa98xx->rate_constraint_list);
-
     /* setup work queue, will be used to initial DSP on first boot up */
     tfa98xx->tfa98xx_wq = create_singlethread_workqueue("tfa98xx");
     if (!tfa98xx->tfa98xx_wq)
@@ -2811,6 +2787,10 @@ static int tfa98xx_probe(struct snd_soc_component *component)
     ret = tfa98xx_load_container(tfa98xx);
     pr_info("Container loading requested: %d\n", ret);
 
+#ifdef CONFIG_DEBUG_FS
+    if (tfa98xx->dsp_fw_state == TFA98XX_DSP_FW_OK)
+        tfa98xx_debug_init(tfa98xx, tfa98xx->i2c);
+#endif
     tfa98xx_add_widgets(tfa98xx);
 
     dev_info(component->dev, "tfa98xx codec registered (%s)",
@@ -2824,6 +2804,10 @@ static void tfa98xx_remove(struct snd_soc_component *component)
     struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     pr_debug("\n");
 
+#ifdef CONFIG_DEBUG_FS
+    tfa98xx_debug_remove(tfa98xx);
+    tfa98xx->dbg_dir = NULL;
+#endif
     if (tfa98xx->input)
         tfa98xx_inputdev_unregister(tfa98xx);
 
@@ -3305,9 +3289,6 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c,
         tfa98xx->flags |= TFA98XX_FLAG_SKIP_INTERRUPTS;
     }
 
-#ifdef CONFIG_DEBUG_FS
-    tfa98xx_debug_init(tfa98xx, i2c);
-#endif
     /* Register the sysfs files for climax backdoor access */
     ret = device_create_bin_file(&i2c->dev, &dev_attr_rw);
     if (ret)
@@ -3342,9 +3323,6 @@ static int tfa98xx_i2c_remove(struct i2c_client *i2c)
 
     device_remove_bin_file(&i2c->dev, &dev_attr_reg);
     device_remove_bin_file(&i2c->dev, &dev_attr_rw);
-#ifdef CONFIG_DEBUG_FS
-    tfa98xx_debug_remove(tfa98xx);
-#endif
 
     return 0;
 }

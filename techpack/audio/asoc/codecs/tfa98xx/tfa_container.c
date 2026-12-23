@@ -52,7 +52,10 @@ enum tfa_error tfa_load_cnt(void *cnt, int length) {
 
     g_cont = NULL;
 
-    if( length>TFA_MAX_CNT_LENGTH )
+    if (!cntbuf || length < (int)sizeof(*cntbuf) ||
+        length > TFA_MAX_CNT_LENGTH || cntbuf->size != length ||
+        !cntbuf->ndev || cntbuf->ndev > TFACONT_MAXDEVS ||
+        !cntbuf->nprof || cntbuf->nprof > TFACONT_MAXPROFS)
         return tfa_error_container;
 
     if ( (HDR(cntbuf->id[0],cntbuf->id[1])) != paramsHdr ) {
