@@ -35,7 +35,6 @@
    { 0x8f0f, "VERSION"},    /* (key1 protected)                                  , */\
    { 0xffff,"Unknown bitfield enum" }   /* not found */\
 };
-
 #define TFA9890_BITNAMETABLE static tfaBfName_t Tfa9890BitNames[]= {\
    { 0x402, "i2s_seti"},    /* I2SFormat data 1 input:                           , */\
    { 0x431, "chan_sel1"},    /* ChannelSelection data1 input  (In CoolFlux)       , */\
@@ -73,4 +72,3 @@
    { 0x8f0f, "production_data6"},    /* (key1 protected)                                  , */\
    { 0xffff,"Unknown bitfield enum" }    /* not found */\
 };
-

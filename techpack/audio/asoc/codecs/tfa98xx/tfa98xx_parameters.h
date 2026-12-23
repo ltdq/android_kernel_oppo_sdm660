@@ -187,7 +187,6 @@ typedef struct nxpTfaIntegratorFilter {
   float  leakage;           /**< leakage factor; range [0.0 1.0] */
 } nxpTfaIntegratorFilter_t;
 
-
 typedef struct nxpTfaEqFilter {
   nxpTfaBiquad_t biquad;
   uint8_t enabled;
@@ -365,7 +364,6 @@ typedef struct nxpTfaDrcFile2 {
     uint8_t data[];
 } nxpTfaDrc2_t;
 
-
 /*
  * volume step structures
  */
@@ -504,7 +502,6 @@ struct nxpTfaSpkHeader {
     uint16_t ohm;
 };
 
-
 /*
  * speaker file
  */
@@ -630,7 +627,6 @@ typedef struct nxpTfaFileDsc {
     uint8_t data[]; //payload
 } nxpTfaFileDsc_t;
 
-
 /*
  * device descriptor list
  */
@@ -743,12 +739,10 @@ typedef struct nxpTfaContainer {
     nxpTfaDescPtr_t index[]; // start of item index table
 } nxpTfaContainer_t;
 
-
 #pragma pack (pop)
 
 /*
  * bitfield enums (generated from tfa9890)
  */
-
 
 #endif /* TFA98XXPARAMETERS_H_ */

@@ -15,7 +15,6 @@
   #define TFA_INTERNAL
 #endif
 
-
 #define TFA98XX_GENERIC_SLAVE_ADDRESS 0x1C
 
 enum featureSupport {
@@ -110,4 +109,3 @@ TFA_INTERNAL void tfa98xx_deferred_calibration_status(Tfa98xx_handle_t handle, i
 TFA_INTERNAL int print_calibration(Tfa98xx_handle_t handle, char *str, size_t size);
 
 #endif /* __TFA_INTERNAL_H__ */
-

@@ -284,7 +284,6 @@ typedef struct nxpTfaGroup {
         uint8_t profileId[64];
 } nxpTfaGroup_t;
 
-
 struct nxpTfa98xx_Memtrack_data {
         int length;
         float mValues[MEMTRACK_MAX_WORDS];
@@ -421,7 +420,6 @@ enum Tfa98xx_Error tfa98xx_set_volume_level(Tfa98xx_handle_t handle,
 
 //enum Tfa98xx_Error tfa98xx_get_volume_level(Tfa98xx_handle_t handle,
                  // unsigned short *vol);
-
 
 /* read the TFA9887 of the sample rate of the I2S bus that will be used.
  * @param pRate pointer to rate in Hz i.e 32000, 44100 or 48000

@@ -3099,6 +3099,7 @@ static void msm_int_configure_mi2s(struct device_node *np,
 				   struct snd_soc_dai_link *links)
 {
 	bool akm = of_property_match_string(np, "oppo,headphone-pa", "akm") >= 0;
+	bool nxp = of_property_match_string(np, "oppo,speaker-pa", "nxp") >= 0;
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(msm_mi2s_be_dai_links); i++) {
@@ -3108,6 +3109,9 @@ static void msm_int_configure_mi2s(struct device_node *np,
 			link->codec_name = "ak4376.6-0010";
 			link->codec_dai_name = "ak4376-AIF1";
 			link->init = ak4376_audrx_init;
+		} else if (nxp && link->id == MSM_BACKEND_DAI_SECONDARY_MI2S_RX) {
+			link->codec_name = "tfa98xx.6-0036";
+			link->codec_dai_name = "tfa98xx-aif-6-36";
 		}
 	}
 }

@@ -254,6 +254,7 @@ ifeq ($(KERNEL_BUILD), 1)
 	obj-y	+= sdm660_cdc/
 	obj-y	+= msm_sdw/
 	obj-$(CONFIG_SND_SOC_OPPO_AK4376) += ak4376/
+	obj-$(CONFIG_SND_SOC_OPPO_TFA98XX) += tfa98xx/
 endif
 # Module information used by KBuild framework
 obj-$(CONFIG_WCD9XXX_CODEC_CORE) += wcd_core_dlkm.o

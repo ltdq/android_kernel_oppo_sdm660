@@ -29,23 +29,12 @@
 #include <linux/input.h>
 #include <linux/regulator/consumer.h>
 
-#ifdef VENDOR_EDIT
-/*Jianfeng.Qiu@PSW.MM.AudioDriver.SmartPA, 2018/05/24,
- *Add for sharing software image
- */
-#include <soc/oppo/oppo_project.h>
-#endif /* VENDOR_EDIT */
-
 #include "config.h"
 
 #define I2C_RETRIES 50
 #define I2C_RETRY_DELAY 5 /* ms */
 /* TODO: remove genregs usage? */
-#ifdef N1A
-#include "tfa98xx_genregs_N1A12.h"
-#else
 #include "tfa98xx_genregs_N1C.h"
-#endif
 #include "tfa9891_genregs.h"
 
 #include "tfa98xx_tfafieldnames.h"
@@ -56,13 +45,7 @@
 #include "tfa98xx_parameters.h"
 
 #define TFA98XX_VERSION        "2.10.1-a"
-#define CONFIG_DEBUG_FS 1
-
-#ifdef VENDOR_EDIT
-/*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-#include <linux/debugfs.h>
 #include <linux/fs.h>
-#endif /* VENDOR_EDIT */
 
 /* Change volume selection behavior:
  * Uncomment following line to generate a profile change when updating
@@ -81,12 +64,7 @@
 #define TFA98XX_RATES SNDRV_PCM_RATE_8000_48000
 
 /*#define TFA98XX_FORMATS    (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S32_LE) */
-#ifndef VENDOR_EDIT
-/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Add for 24bit*/
-#define TFA98XX_FORMATS    SNDRV_PCM_FMTBIT_S16_LE
-#else /* VENDOR_EDIT */
 #define TFA98XX_FORMATS    SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE
-#endif /* VENDOR_EDIT */
 #define TF98XX_MAX_DSP_START_TRY_COUNT    10
 
 #define XMEM_TAP_ACK  0x0122
@@ -118,69 +96,65 @@ static int tfa98xx_get_fssel(unsigned int rate);
 
 static int get_profile_from_list(char *buf, int id);
 static int get_profile_id_for_sr(int id, unsigned int rate);
-#ifdef VENDOR_EDIT
+
+static const char *const ftm_spk_rev_text[] = { "NG", "OK" };
+static const struct soc_enum ftm_spk_rev_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(ftm_spk_rev_text), ftm_spk_rev_text);
+
+static bool is_tfa98xx_series(unsigned int revision)
+{
+	switch (revision & 0xff) {
+	case 0x80:
+	case 0x81:
+	case 0x91:
+	case 0x92:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static int ftm_spk_rev_get(struct snd_kcontrol *kcontrol,
+			 struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+		snd_soc_kcontrol_component(kcontrol);
+	struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
+	unsigned int revision = 0;
+	int retries = I2C_RETRIES;
+	int ret;
+
+	do {
+		ret = regmap_read(tfa98xx->regmap, TFA98XX_REVISIONNUMBER,
+				  &revision);
+		if (!ret && is_tfa98xx_series(revision))
+			break;
+		if (retries)
+			msleep(I2C_RETRY_DELAY);
+	} while (retries--);
+
+	ucontrol->value.enumerated.item[0] =
+		!ret && is_tfa98xx_series(revision);
+	return 0;
+}
+
+static int ftm_spk_rev_put(struct snd_kcontrol *kcontrol,
+			 struct snd_ctl_elem_value *ucontrol)
+{
+	return 0;
+}
+
+static const struct snd_kcontrol_new ftm_spk_rev_controls[] = {
+	SOC_ENUM_EXT("SPK_Pa Revision", ftm_spk_rev_enum,
+		     ftm_spk_rev_get, ftm_spk_rev_put),
+};
+
+#ifdef CONFIG_DEBUG_FS
 /*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Add for force calibrate*/
 static int tfa98xx_speaker_recalibration(Tfa98xx_handle_t handle,unsigned int *speakerImpedance);
 static int tfa98xx_get_speaker_resistance(Tfa98xx_handle_t handle, unsigned int *speakerResistance, unsigned int *speakerTemp);
-#endif /* VENDOR_EDIT */
-
-#ifdef VENDOR_EDIT
-/*John.Xu@PSW.MM.AudioDriver.FTM, 2017/01/03, Add for get spk revsion*/
-static bool is_tfa98xx_series(int rev){
-    bool ret = false;
-    if((((rev & 0xff) == 0x80) || ((rev & 0xff) == 0x81) ||
-            ((rev & 0xff) == 0x92) || ((rev & 0xff) == 0x91))){
-        ret = true;
-    }
-    return ret;
-}
-
-static char const *ftm_spk_rev_text[] = {"NG", "OK"};
-static const struct soc_enum ftm_spk_rev_enum = SOC_ENUM_SINGLE_EXT(2, ftm_spk_rev_text);
-static int ftm_spk_rev_get(struct snd_kcontrol *kcontrol,
-	struct snd_ctl_elem_value *ucontrol)
-{
-    int rev = 0;
-    int ret;
-    int retries = I2C_RETRIES;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,16,0)
-    struct snd_soc_codec *codec = snd_kcontrol_chip(kcontrol);
-#else
-    struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
 #endif
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
 
-retry:
-    ret = regmap_read(tfa98xx->regmap, TFA98XX_REVISIONNUMBER, &rev);
-    if (ret < 0 || !is_tfa98xx_series(rev)) {
-        pr_err("%s i2c error at retries left: %d, rev:%x\n", __func__, retries, rev);
-        if (retries) {
-            retries--;
-            msleep(I2C_RETRY_DELAY);
-            goto retry;
-        }
-    }
-
-    rev =  rev & 0xff;
-    pr_info("%s: ID revision 0x%04x\n",__func__, rev);
-    if(is_tfa98xx_series(rev)){
-        ucontrol->value.integer.value[0] = 1;
-    }else{
-        ucontrol->value.integer.value[0] = 0;
-    }
-
-	return 0;
-}
-static int ftm_spk_rev_put(struct snd_kcontrol *kcontrol,
-	struct snd_ctl_elem_value *ucontrol)
-{
-	return 0;
-}
-static const struct snd_kcontrol_new ftm_spk_rev_controls[] = {
-	SOC_ENUM_EXT("SPK_Pa Revision", ftm_spk_rev_enum,
-			ftm_spk_rev_get, ftm_spk_rev_put),
-};
-#endif /* VENDOR_EDIT */
 struct tfa98xx_rate {
     unsigned int rate;
     unsigned int fssel;
@@ -198,7 +172,6 @@ static struct tfa98xx_rate rate_to_fssel[] = {
     { 48000, 8 },
 };
 
-#ifdef VENDOR_EDIT
 /* Jianfeng.Qiu@PSW.MM.AudioDriver.SmartPA, 2016/07/11,
  * Add for support rate without check profile.
  */
@@ -210,72 +183,11 @@ static struct snd_pcm_hw_constraint_list constraints_12_24 = {
     .list   = tfa98xx_asrc_rates,
     .count  = ARRAY_SIZE(tfa98xx_asrc_rates),
 };
-#endif /* VENDOR_EDIT */
-
-#ifdef VENDOR_EDIT
-/*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-static  struct dentry *tfa98xx_debugfs;
-#define TFA98XX_DEBUG_FS_NAME "ftm_tfa98xx"
-int ftm_mode = 0;
-static char ftm_load_file[15] = "load_file_ok";
-static char ftm_clk[9] = "clk_ok";
-char ftm_SpeakerCalibration[17] = "calibration_ok";
-static char ftm_path[15] = "open_path_ok";
-char ftm_spk_resistance[24] = "speaker_resistance_ok";
-static char ftm_tfa98xx_flag[5] = "fail";
-#ifndef BOOT_MODE_FACTORY
-#define BOOT_MODE_FACTORY 3
-#endif
-extern int get_boot_mode(void);
-static int kernel_debug_open(struct inode *inode, struct file *file)
-{
-    pr_err("%s \n", __FUNCTION__);
-    return 0;
-}
-
-static ssize_t kernel_debug_read(struct file *file, char __user *buf,
-                                 size_t count, loff_t *pos)
-{// /sys/kernel/debug/ftm_tfa98xx"
-    const int size = 1024;
-    char buffer[size];
-    int n = 0;
-
-#if 1
-    n += scnprintf(buffer + n, size - n, "%s ", ftm_load_file);
-    n += scnprintf(buffer + n, size - n, "%s ", ftm_clk);
-    n += scnprintf(buffer + n, size - n, "%s ", ftm_SpeakerCalibration);
-    n += scnprintf(buffer + n, size - n, "%s ", ftm_path);
-    n += scnprintf(buffer + n, size - n, "%s ", ftm_spk_resistance);
-    n += scnprintf(buffer + n, size - n, "%s ", ftm_tfa98xx_flag);
-    n += scnprintf(buffer + n, size - n, "%d ", ftm_mode);
-#endif
-    return simple_read_from_buffer(buf, count, pos, buffer, n);
-}
-
-static ssize_t kernel_debug_write(struct file *f, const char __user *buf,
-                                  size_t count, loff_t *offset)
-{
-    pr_err("%s \n", __FUNCTION__);
-    return 0;
-}
-
-static const struct file_operations tfa98xx_debug_ops =
-{
-    .open = kernel_debug_open,
-    .read = kernel_debug_read,
-    .write = kernel_debug_write,
-};
-#endif /* VENDOR_EDIT */
 
 /* Wrapper for tfa start */
 static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx, int next_profile, int *vstep)
 {
     enum tfa_error err;
-    #ifdef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-    int ret = 0;
-    int reg = 0;
-    #endif /* VENDOR_EDIT */
 
     err = tfa_start(next_profile, vstep);
 
@@ -287,31 +199,13 @@ static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx, int next_profil
      */
     tfa98xx_interrupt_restore(tfa98xx);
 
-    #ifdef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-    //00h bit15(AREFS)  1:clock, 0:no clock
-    ret = regmap_read(tfa98xx->regmap, TFA98XX_STATUSREG, &reg);
-    if (ret < 0)
-    {
-        pr_err("%s: Failed to read reg\n", __func__);
-    }
-    if(ftm_mode == BOOT_MODE_FACTORY)
-    {
-        if(!(reg & TFA98XX_STATUSREG_AREFS_MSK))
-        {
-            strcpy(ftm_clk, "clk_fail");
-        }
-    }
-    pr_err("%s: TFA98XX_STATUSREG=%x\n", __func__, reg);
-    #endif /* VENDOR_EDIT */
-
     return err;
 }
 
 static int tfa98xx_input_open(struct input_dev *dev)
 {
     struct tfa98xx *tfa98xx = input_get_drvdata(dev);
-    dev_dbg(tfa98xx->codec->dev, "opening device file\n");
+    dev_dbg(tfa98xx->component->dev, "opening device file\n");
 
     /* note: open function is called only once by the framework.
      * No need to count number of open file instances.
@@ -333,7 +227,7 @@ static void tfa98xx_input_close(struct input_dev *dev)
 {
     struct tfa98xx *tfa98xx = input_get_drvdata(dev);
 
-    dev_dbg(tfa98xx->codec->dev, "closing device file\n");
+    dev_dbg(tfa98xx->component->dev, "closing device file\n");
 
     /* Note: close function is called if the device is unregistered */
 
@@ -342,7 +236,6 @@ static void tfa98xx_input_close(struct input_dev *dev)
     tfa98xx_tapdet_check_update(tfa98xx);
 }
 
-#ifdef VENDOR_EDIT
 /*John.Xu@PSW.MM.AudioDriver.SmartPA,, 2015/12/24, Add for avoid pop when start*/
 static void vol_gradual_change(struct work_struct *work)
 {
@@ -352,31 +245,35 @@ static void vol_gradual_change(struct work_struct *work)
 	int ret;
 
 	mutex_lock(&tfa98xx->dsp_lock);
-	val = snd_soc_read(tfa98xx->codec, TFA98XX_AUDIO_CTR);
+	val = snd_soc_component_read32(tfa98xx->component, TFA98XX_AUDIO_CTR);
 	//pr_debug("%s: TFA98XX_AUDIO_CTR: 0x%04x\n", __func__, val);
 	if((val & TFA98XX_AUDIO_CTR_VOL_MSK) <= 0x4000 ){
 	    #ifdef OPPO_AUDIO_CTTEST
 	    /*John.Xu@PSW.MM.AudioDriver.SmartPA, 2016/02/27, Add for reduce vol for ct test*/
 	    if(0 == tfa98xx_profile) {
             pr_err("%s: reduce music vol because it is ct test build\n", __func__);
-            ret = snd_soc_write(tfa98xx->codec, TFA98XX_AUDIO_CTR, (0x0700& (TFA98XX_AUDIO_CTR_VOL_MSK)));
+            ret = snd_soc_component_write(tfa98xx->component,
+                    TFA98XX_AUDIO_CTR,
+                    (0x0700 & TFA98XX_AUDIO_CTR_VOL_MSK));
 	    } else {
-            ret = snd_soc_write(tfa98xx->codec, TFA98XX_AUDIO_CTR, (val& (~TFA98XX_AUDIO_CTR_VOL_MSK)));
+            ret = snd_soc_component_write(tfa98xx->component,
+                    TFA98XX_AUDIO_CTR,
+                    val & ~TFA98XX_AUDIO_CTR_VOL_MSK);
 	    }
 	    #else
-        ret = snd_soc_write(tfa98xx->codec, TFA98XX_AUDIO_CTR, (val& (~TFA98XX_AUDIO_CTR_VOL_MSK)));
+        ret = snd_soc_component_write(tfa98xx->component,
+                TFA98XX_AUDIO_CTR, val & ~TFA98XX_AUDIO_CTR_VOL_MSK);
 	    #endif
-	    val = snd_soc_read(tfa98xx->codec, TFA98XX_AUDIO_CTR);
+	    val = snd_soc_component_read32(tfa98xx->component,
+                    TFA98XX_AUDIO_CTR);
 	} else {
         val -= 0x4000;
-        ret = snd_soc_write(tfa98xx->codec, TFA98XX_AUDIO_CTR, val);
+        ret = snd_soc_component_write(tfa98xx->component,
+                TFA98XX_AUDIO_CTR, val);
         queue_delayed_work(tfa98xx->tfa98xx_wq, &tfa98xx->vol_work, msecs_to_jiffies(2));
 	}
 	mutex_unlock(&tfa98xx->dsp_lock);
 }
-
-#endif /* VENDOR_EDIT */
-
 
 static int tfa98xx_register_inputdev(struct tfa98xx *tfa98xx)
 {
@@ -385,7 +282,7 @@ static int tfa98xx_register_inputdev(struct tfa98xx *tfa98xx)
     input = input_allocate_device();
 
     if (!input) {
-        dev_err(tfa98xx->codec->dev, "Unable to allocate input device\n");
+        dev_err(tfa98xx->component->dev, "Unable to allocate input device\n");
         return -ENOMEM;
     }
 
@@ -411,11 +308,12 @@ static int tfa98xx_register_inputdev(struct tfa98xx *tfa98xx)
 
     err = input_register_device(input);
     if (err) {
-        dev_err(tfa98xx->codec->dev, "Unable to register input device\n");
+        dev_err(tfa98xx->component->dev, "Unable to register input device\n");
         goto err_free_dev;
     }
 
-    dev_dbg(tfa98xx->codec->dev, "Input device for tap-detection registered: %s\n",
+    dev_dbg(tfa98xx->component->dev,
+        "Input device for tap-detection registered: %s\n",
         input->name);
     tfa98xx->input = input;
     return 0;
@@ -439,7 +337,7 @@ static void __tfa98xx_inputdev_check_register(struct tfa98xx *tfa98xx, bool unre
         if (strstr(tfaContProfileName(tfa98xx->handle, i), ".tap")) {
             tap_profile = true;
             tfa98xx->tapdet_profiles |= 1 << i;
-            dev_info(tfa98xx->codec->dev,
+            dev_info(tfa98xx->component->dev,
                 "found a tap-detection profile (%d - %s)\n",
                 i, tfaContProfileName(tfa98xx->handle, i));
         }
@@ -462,7 +360,8 @@ static void __tfa98xx_inputdev_check_register(struct tfa98xx *tfa98xx, bool unre
 
     /* input device required */
     if (tfa98xx->input)
-        dev_info(tfa98xx->codec->dev, "Input device already registered, skipping\n");
+        dev_info(tfa98xx->component->dev,
+            "Input device already registered, skipping\n");
     else
         tfa98xx_register_inputdev(tfa98xx);
 }
@@ -826,10 +725,8 @@ static ssize_t tfa98xx_dbgfs_r_read(struct file *file,
     char *str;
     uint16_t status;
     int ret, calibrate_done;
-	#ifdef VENDOR_EDIT
 	/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Add for calibrate*/
 	unsigned int speakerImpedance1 = 0;
-	#endif /* VENDOR_EDIT */
 
     mutex_lock(&tfa98xx->dsp_lock);
     ret = tfa98xx_open(tfa98xx->handle);
@@ -862,23 +759,13 @@ static ssize_t tfa98xx_dbgfs_r_read(struct file *file,
     switch (calibrate_done) {
     case 1:
         /* calibration complete ! */
-		#ifndef VENDOR_EDIT
-		/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Modify for calibrate*/
-		tfa_dsp_get_calibration_impedance(tfa98xx->handle);
-		#else /* VENDOR_EDIT */
 		tfa98xx_speaker_recalibration(tfa98xx->handle, &speakerImpedance1);
-		#endif /* VENDOR_EDIT */
 
-#ifndef VENDOR_EDIT
-/*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Modify for calibration*/
-        ret = print_calibration(tfa98xx->handle, str, PAGE_SIZE);
-#else /* VENDOR_EDIT */
         ret = snprintf(str, PAGE_SIZE, " Prim:%d mOhms, Sec:%d mOhms\n",
                 speakerImpedance1,
                 handles_local[tfa98xx->handle].mohm[1]);
         pr_err("speakerImpedance1= %d  mohm[0]=%d mohm[1]=%d\n", speakerImpedance1,
         handles_local[tfa98xx->handle].mohm[0], handles_local[tfa98xx->handle].mohm[1]);
-#endif /* VENDOR_EDIT */
         break;
     case 0:
     case -1:
@@ -903,7 +790,6 @@ r_c_err:
     return ret;
 }
 
-#ifdef VENDOR_EDIT
 /*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Add for read Impedance*/
 static ssize_t tfa98xx_dbgfs_r_Impedance_read(struct file *file,
                      char __user *user_buf, size_t count,
@@ -947,7 +833,6 @@ r_c_err:
     return ret;
 
 }
-#endif /* VENDOR_EDIT */
 
 static ssize_t tfa98xx_dbgfs_version_read(struct file *file,
                      char __user *user_buf, size_t count,
@@ -1003,13 +888,6 @@ static ssize_t tfa98xx_dbgfs_dsp_state_set(struct file *file,
     char buf[32];
     const char start_cmd[] = "start";
     const char stop_cmd[] = "stop";
-	#ifndef VENDOR_EDIT
-	/* Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/18,
-	 * Delete for remove the thread of monitor.
-	 */
-    const char mon_start_cmd[] = "monitor start";
-    const char mon_stop_cmd[] = "monitor stop";
-	#endif /* VENDOR_EDIT */
     int buf_size;
 
     buf_size = min(count, (size_t)(sizeof(buf)-1));
@@ -1031,19 +909,6 @@ static ssize_t tfa98xx_dbgfs_dsp_state_set(struct file *file,
         mutex_unlock(&tfa98xx->dsp_lock);
         pr_debug("tfa_stop complete: %d\n", ret);
     }
-	#ifndef VENDOR_EDIT
-	/* Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/18,
-	 * Delete for remove the thread of monitor.
-	 */
-	else if (!strncmp(buf, mon_start_cmd, sizeof(mon_start_cmd) - 1)) {
-        pr_info("Manual start of monitor thread...\n");
-        queue_delayed_work(tfa98xx->tfa98xx_wq,
-                    &tfa98xx->monitor_work, HZ);
-    } else if (!strncmp(buf, mon_stop_cmd, sizeof(mon_stop_cmd) - 1)) {
-        pr_info("Manual stop of monitor thread...\n");
-        cancel_delayed_work_sync(&tfa98xx->monitor_work);
-    }
-	#endif /* VENDOR_EDIT */
 	else {
         return -EINVAL;
     }
@@ -1133,7 +998,6 @@ DEFINE_SIMPLE_ATTRIBUTE(tfa98xx_dbgfs_reg_##__reg##_fops, tfa98xx_dbgfs_reg_##__
     debugfs_create_file(TOSTRING(__reg) "-" TOSTRING(__name), S_IRUGO|S_IWUGO, dbg_reg_dir,\
                     i2c, &tfa98xx_dbgfs_reg_##__reg##_fops);
 
-
 TFA98XX_DEBUGFS_REG_SET(00);
 TFA98XX_DEBUGFS_REG_SET(01);
 TFA98XX_DEBUGFS_REG_SET(02);
@@ -1196,14 +1060,12 @@ static const struct file_operations tfa98xx_dbgfs_accounting_fops = {
     .llseek = default_llseek,
 };
 
-#ifdef VENDOR_EDIT
 /*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Add for read Impedance*/
 static const struct file_operations tfa98xx_dbgfs_r_Impedance_fops = {
 	.open = simple_open,
 	.read = tfa98xx_dbgfs_r_Impedance_read,
 	.llseek = default_llseek,
 };
-#endif /* VENDOR_EDIT */
 
 static void tfa98xx_debug_init(struct tfa98xx *tfa98xx, struct i2c_client *i2c)
 {
@@ -1228,11 +1090,9 @@ static void tfa98xx_debug_init(struct tfa98xx *tfa98xx, struct i2c_client *i2c)
                         i2c, &tfa98xx_dbgfs_dsp_state_fops);
     debugfs_create_file("accounting", S_IRUGO, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_accounting_fops);
-#ifdef VENDOR_EDIT
 /*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Add for read Impedance*/
     debugfs_create_file("R_Impedance", S_IRUGO, tfa98xx->dbg_dir,
                         i2c, &tfa98xx_dbgfs_r_Impedance_fops);
-#endif /* VENDOR_EDIT */
 
     /* Direct registers access */
     if (tfa98xx->flags & TFA98XX_FLAG_TFA9890_FAM_DEV) {
@@ -1273,7 +1133,7 @@ static void tfa98xx_debug_remove(struct tfa98xx *tfa98xx)
 }
 #endif
 
-#ifdef VENDOR_EDIT
+#ifdef CONFIG_DEBUG_FS
 /*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Add for calibrate*/
 static int tfa98xx_speaker_recalibration(Tfa98xx_handle_t handle,unsigned int *speakerImpedance)
 {
@@ -1318,36 +1178,24 @@ static int tfa98xx_get_speaker_resistance(Tfa98xx_handle_t handle, unsigned int 
     kfree(data);
     return err;
 }
-#endif /* VENDOR_EDIT */
+#endif
 
 static int tfa98xx_get_vstep(struct snd_kcontrol *kcontrol,
                  struct snd_ctl_elem_value *ucontrol)
 {
-    #ifdef VENDOR_EDIT
     /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Add for code error*/
     int vstep = 0;
-    #endif /* VENDOR_EDIT */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,16,0)
-    struct snd_soc_codec *codec = snd_kcontrol_chip(kcontrol);
-#else
-    struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-#endif
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+    struct snd_soc_component *component =
+        snd_soc_kcontrol_component(kcontrol);
+    struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     int mixer_profile = kcontrol->private_value;
     int profile = get_profile_id_for_sr(mixer_profile, tfa98xx->rate);
-    #ifdef VENDOR_EDIT
     /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Add for code error*/
     if (profile < 0) {
         pr_err("%s the profile requested samplerate is not supported\n", __func__);
         return 0;
     }
-    #endif /* VENDOR_EDIT */
-    #ifndef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Add for code error*/
-    int vstep = tfa98xx_prof_vsteps[profile];
-    #else
     vstep = tfa98xx_prof_vsteps[profile];
-    #endif /* VENDOR_EDIT */
     ucontrol->value.integer.value[0] =
                 tfacont_get_max_vstep(0, profile)
                 - vstep - 1;
@@ -1357,7 +1205,6 @@ static int tfa98xx_get_vstep(struct snd_kcontrol *kcontrol,
 static int tfa98xx_set_vstep(struct snd_kcontrol *kcontrol,
                  struct snd_ctl_elem_value *ucontrol)
 {
-    #ifdef VENDOR_EDIT
     /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Add for code error*/
     int value = 0;
     int vstep = 0;
@@ -1367,36 +1214,20 @@ static int tfa98xx_set_vstep(struct snd_kcontrol *kcontrol,
     int ready = 0;
     unsigned int base_addr_inten = 0;
     int ret = 0;
-    #endif /* VENDOR_EDIT */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,16,0)
-    struct snd_soc_codec *codec = snd_kcontrol_chip(kcontrol);
-#else
-    struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-#endif
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+    struct snd_soc_component *component =
+        snd_soc_kcontrol_component(kcontrol);
+    struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     int mixer_profile = kcontrol->private_value;
     int profile = get_profile_id_for_sr(mixer_profile, tfa98xx->rate);
-    #ifdef VENDOR_EDIT
     /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Add for code error*/
     if (profile < 0) {
         pr_err("%s the profile requested samplerate is not supported\n", __func__);
         return 0;
     }
-    #endif /* VENDOR_EDIT */
-    #ifndef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Modify for code error*/
-    int value = ucontrol->value.integer.value[0];
-    int vstep = tfa98xx_prof_vsteps[profile];
-    int vsteps = tfacont_get_max_vstep(0, profile);
-    int new_vstep, err = 0;
-    int ready = 0;
-    unsigned int base_addr_inten = TFA_FAM(tfa98xx->handle,INTENVDDS) >> 8;
-    #else /* VENDOR_EDIT */
     value = ucontrol->value.integer.value[0];
     vstep = tfa98xx_prof_vsteps[profile];
     vsteps = tfacont_get_max_vstep(0, profile);
     base_addr_inten = TFA_FAM(tfa98xx->handle,INTENVDDS) >> 8;
-    #endif /* VENDOR_EDIT */
 
     if (no_start != 0)
         return 0;
@@ -1418,17 +1249,11 @@ static int tfa98xx_set_vstep(struct snd_kcontrol *kcontrol,
         tfa98xx_vsteps[0] = new_vstep;
         tfa98xx_vsteps[1] = new_vstep;
         mutex_lock(&tfa98xx->dsp_lock);
-        #ifndef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Modify
-          for code warning*/
-        tfa98xx_open(0);
-        #else /* VENDOR_EDIT */
         ret = tfa98xx_open(tfa98xx->handle);
         if (ret) {
-        	mutex_unlock(&tfa98xx->dsp_lock);
-        	return -EBUSY;
+			mutex_unlock(&tfa98xx->dsp_lock);
+			return -EBUSY;
         }
-        #endif /* VENDOR_EDIT */
         tfa98xx_dsp_system_stable(0, &ready);
         tfa98xx_close(0);
 
@@ -1475,12 +1300,9 @@ static int tfa98xx_set_vstep(struct snd_kcontrol *kcontrol,
 static int tfa98xx_info_vstep(struct snd_kcontrol *kcontrol,
                struct snd_ctl_elem_info *uinfo)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,16,0)
-    struct snd_soc_codec *codec = snd_kcontrol_chip(kcontrol);
-#else
-    struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-#endif
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+    struct snd_soc_component *component =
+        snd_soc_kcontrol_component(kcontrol);
+    struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     int mixer_profile = kcontrol->private_value;
     int profile = get_profile_id_for_sr(mixer_profile, tfa98xx->rate);
 
@@ -1503,30 +1325,13 @@ static int tfa98xx_get_profile(struct snd_kcontrol *kcontrol,
 static int tfa98xx_set_profile(struct snd_kcontrol *kcontrol,
                    struct snd_ctl_elem_value *ucontrol)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,16,0)
-    struct snd_soc_codec *codec = snd_kcontrol_chip(kcontrol);
-#else
-    struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
-#endif
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
-	#ifndef VENDOR_EDIT
-	/* Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/17,
-	 * Delete for timing sequence.
-	 */
-    unsigned int base_addr_inten = TFA_FAM(tfa98xx->handle,INTENVDDS) >> 8;
-	#endif /* VENDOR_EDIT */
+    struct snd_soc_component *component =
+        snd_soc_kcontrol_component(kcontrol);
+    struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     int profile_count = tfa98xx_mixer_profiles;
     int profile = tfa98xx_mixer_profile;
     int new_profile = ucontrol->value.integer.value[0];
-    #ifndef VENDOR_EDIT
-	/* Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/17,
-	 * Delete for timing sequence.
-	 */
-    int err;
-    int ready = 0;
-	#endif /* VENDOR_EDIT */
     int prof_idx;
-
 
     if (no_start != 0)
         return 0;
@@ -1557,49 +1362,6 @@ static int tfa98xx_set_profile(struct snd_kcontrol *kcontrol,
      * Don't call tfa_start() on TFA1 if there is no clock.
      * For TFA2 is able to load the profile without clock.
      */
-    #ifndef VENDOR_EDIT
-	/* Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/17,
-	 * Delete for timing sequence.
-	 */
-    mutex_lock(&tfa98xx->dsp_lock);
-    tfa98xx_open(tfa98xx->handle);
-    tfa98xx_dsp_system_stable(tfa98xx->handle, &ready);
-    tfa98xx_close(tfa98xx->handle);
-
-    /* Enable internal clk (osc1m) to switch profile */
-    if (tfa98xx_dev_family(tfa98xx->handle) == 2 && ready == 0) {
-        /* Disable interrupts (Enabled again in the wrapper function: tfa98xx_tfa_start) */
-        regmap_write(tfa98xx->regmap, base_addr_inten + 1, 0);
-        /* Set polarity to high */
-        TFA_SET_BF(tfa98xx->handle, IPOMWSRC, 1);
-
-        TFA_SET_BF(tfa98xx->handle, RST, 1);
-        TFA_SET_BF_VOLATILE(tfa98xx->handle, SBSL, 0);
-        TFA_SET_BF(tfa98xx->handle, AMPC, 0);
-        TFA_SET_BF(tfa98xx->handle, AMPE, 0);
-        TFA_SET_BF(tfa98xx->handle, REFCKSEL, 1);
-        ready = 1;
-    }
-
-    if (ready) {
-        /* Also re-enables the interrupts */
-        err = tfa98xx_tfa_start(tfa98xx, prof_idx, tfa98xx_vsteps);
-        if (err) {
-            pr_info("Write profile error: %d\n", err);
-        } else {
-            pr_debug("Changed to profile %d (vstep = %d)\n", prof_idx,
-                            tfa98xx_vsteps[0]);
-        }
-    }
-
-    if (tfa98xx_dev_family(tfa98xx->handle) == 2) {
-        /* Set back to external clock */
-        TFA_SET_BF(tfa98xx->handle, REFCKSEL, 0);
-        TFA_SET_BF_VOLATILE(tfa98xx->handle, SBSL, 1);
-    }
-
-    mutex_unlock(&tfa98xx->dsp_lock);
-	#endif /* VENDOR_EDIT */
 
     /* Flag DSP as invalidated as the profile change may invalidate the
      * current DSP configuration. That way, further stream start can
@@ -1765,13 +1527,14 @@ static int tfa98xx_create_controls(struct tfa98xx *tfa98xx)
             nvols++;
     }
 
-    tfa98xx_controls = devm_kzalloc(tfa98xx->codec->dev,
+    tfa98xx_controls = devm_kzalloc(tfa98xx->component->dev,
             (nvols + 1) * sizeof(tfa98xx_controls[0]), GFP_KERNEL);
     if(!tfa98xx_controls)
         return -ENOMEM;
 
     /* Create a mixer timer for selecting the active profile */
-    name = devm_kzalloc(tfa98xx->codec->dev, MAX_CONTROL_NAME, GFP_KERNEL);
+    name = devm_kzalloc(tfa98xx->component->dev,
+            MAX_CONTROL_NAME, GFP_KERNEL);
     if (!name)
         return -ENOMEM;
     scnprintf(name, MAX_CONTROL_NAME, "%s Profile", tfa98xx->fw.name);
@@ -1787,7 +1550,8 @@ static int tfa98xx_create_controls(struct tfa98xx *tfa98xx)
     /* create mixer items for each profile that has volume */
     for (prof = 0; prof < nprof; prof++) {
         /* create an new empty profile */
-        bprofile = devm_kzalloc(tfa98xx->codec->dev, sizeof(*bprofile), GFP_KERNEL);
+        bprofile = devm_kzalloc(tfa98xx->component->dev,
+                sizeof(*bprofile), GFP_KERNEL);
         if (!bprofile)
             return -ENOMEM;
 
@@ -1813,7 +1577,8 @@ static int tfa98xx_create_controls(struct tfa98xx *tfa98xx)
             pr_debug("profile added [%d]: %s\n", bprofile->item_id, bprofile->basename);
 
             if (tfacont_get_max_vstep(0, prof)) {
-                name = devm_kzalloc(tfa98xx->codec->dev, MAX_CONTROL_NAME, GFP_KERNEL);
+                name = devm_kzalloc(tfa98xx->component->dev,
+                        MAX_CONTROL_NAME, GFP_KERNEL);
                 if (!name)
                     return -ENOMEM;
 
@@ -1838,7 +1603,7 @@ static int tfa98xx_create_controls(struct tfa98xx *tfa98xx)
     /* set the number of user selectable profiles in the mixer */
     tfa98xx_mixer_profiles = id;
 
-    return snd_soc_add_codec_controls(tfa98xx->codec,
+    return snd_soc_add_component_controls(tfa98xx->component,
         tfa98xx_controls, mix_index);
 }
 
@@ -1945,11 +1710,8 @@ static const struct snd_soc_dapm_route tfa9888_input_dapm_routes[] = {
 
 static void tfa98xx_add_widgets(struct tfa98xx *tfa98xx)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4,4,0)
-    struct snd_soc_dapm_context *dapm = &tfa98xx->codec->dapm;
-#else
-    struct snd_soc_dapm_context *dapm = snd_soc_codec_get_dapm(tfa98xx->codec);
-#endif
+    struct snd_soc_dapm_context *dapm =
+        snd_soc_component_get_dapm(tfa98xx->component);
 
     struct snd_soc_dapm_widget *widgets;
     unsigned int num_dapm_widgets = ARRAY_SIZE(tfa98xx_dapm_widgets_common);
@@ -1998,7 +1760,6 @@ static void tfa98xx_add_widgets(struct tfa98xx *tfa98xx)
     }
 }
 
-
 /* Match tfa98xx device structure with a valid DSP handle */
 /* TODO  can be removed once we pass the device struct in stead of handles
     The check in tfa98xx_register_dsp() is implicitly done in tfa_probe() /tfa98xx_cnt_slave2idx(_)
@@ -2034,13 +1795,19 @@ reg_err:
 
 static void tfa98xx_unregister_dsp(struct tfa98xx *tfa98xx)
 {
-    tfa98xx_registered_handles--;
+    if (tfa98xx->handle < 0 ||
+        tfa98xx->handle >= ARRAY_SIZE(tfa98xx_devices) ||
+        tfa98xx_devices[tfa98xx->handle] != tfa98xx)
+        return;
+
+    if (tfa98xx_registered_handles > 0)
+        tfa98xx_registered_handles--;
 
     tfa98xx_devices[tfa98xx->handle] = NULL;
     dev_info(&tfa98xx->i2c->dev, "Un-registered DSP instance with handle %d\n",
                             tfa98xx->handle);
+    tfa98xx->handle = -1;
 }
-
 
 /* I2C wrapper functions */
 enum Tfa98xx_Error tfa98xx_write_register16(Tfa98xx_handle_t handle,
@@ -2069,18 +1836,6 @@ retry:
             }
             return Tfa98xx_Error_Fail;
         }
-        #ifndef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08,Modify for code error*/
-        if (tfa98xx_kmsg_regs)
-            dev_err(&tfa98xx->i2c->dev, "  WR reg=0x%02x, val=0x%04x %s\n",
-                                subaddress, value,
-                                ret<0? "Error!!" : "");
-
-        if(tfa98xx_ftrace_regs)
-            tfa98xx_trace_printk("\tWR     reg=0x%02x, val=0x%04x %s\n",
-                                subaddress, value,
-                                ret<0? "Error!!" : "");
-        #else /* VENDOR_EDIT */
         if (tfa98xx_kmsg_regs)
             dev_err(&tfa98xx->i2c->dev, "WR reg=0x%02x, val=0x%04x\n",
                                 subaddress, value);
@@ -2088,7 +1843,6 @@ retry:
         if(tfa98xx_ftrace_regs)
             tfa98xx_trace_printk("\tWR reg=0x%02x, val=0x%04x\n",
                                 subaddress, value);
-        #endif /* VENDOR_EDIT */
     } else {
         pr_err("No device available\n");
         error = Tfa98xx_Error_Fail;
@@ -2125,24 +1879,12 @@ retry:
         }
         *val = value & 0xffff;
 
-        #ifndef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08,Modify for code error*/
-        if (tfa98xx_kmsg_regs)
-            dev_err(&tfa98xx->i2c->dev, "RD   reg=0x%02x, val=0x%04x %s\n",
-                                subaddress, *val,
-                                ret<0? "Error!!" : "");
-        if (tfa98xx_ftrace_regs)
-            tfa98xx_trace_printk("\tRD     reg=0x%02x, val=0x%04x %s\n",
-                                subaddress, *val,
-                                ret<0? "Error!!" : "");
-        #else /* VENDOR_EDIT */
         if (tfa98xx_kmsg_regs)
             dev_err(&tfa98xx->i2c->dev, "RD reg=0x%02x, val=0x%04x\n",
                                 subaddress, *val);
         if (tfa98xx_ftrace_regs)
             tfa98xx_trace_printk("\tRD reg=0x%02x, val=0x%04x\n",
                                 subaddress, *val);
-        #endif /* VENDOR_EDIT */
     } else {
         pr_err("No device available\n");
         error = Tfa98xx_Error_Fail;
@@ -2257,7 +1999,8 @@ static unsigned int tfa98xx_read_status_reg(struct tfa98xx *tfa98xx,
 
     if (reg & errs & ~mask) {
         /* interesting status bits to handle. Just trace for now. */
-        dev_info(tfa98xx->codec->dev, "status_reg events: 0x%x\n", reg);
+        dev_info(tfa98xx->component->dev,
+            "status_reg events: 0x%x\n", reg);
     }
 
     return reg;
@@ -2325,14 +2068,14 @@ static void tfa98xx_tapdet_check_update(struct tfa98xx *tfa98xx)
                         &tfa98xx->tapdet_work, HZ/10);
         else
             cancel_delayed_work_sync(&tfa98xx->tapdet_work);
-        dev_dbg(tfa98xx->codec->dev,
+        dev_dbg(tfa98xx->component->dev,
             "Polling for tap-detection: %s (%d; 0x%x, %d)\n",
             enable? "enabled":"disabled",
             tfa98xx->tapdet_open, tfa98xx->tapdet_profiles,
             tfa98xx_profile);
 
     } else {
-        dev_dbg(tfa98xx->codec->dev,
+        dev_dbg(tfa98xx->component->dev,
             "SPK interrupt for tap-detection: %s (%d; 0x%x, %d)\n",
                 enable? "enabled":"disabled",
                 tfa98xx->tapdet_open, tfa98xx->tapdet_profiles,
@@ -2479,11 +2222,6 @@ static char *fw_name = "tfa98xx.cnt";
 module_param(fw_name, charp, S_IRUGO | S_IWUSR);
 MODULE_PARM_DESC(fw_name, "TFA98xx DSP firmware (container file) name.");
 
-#ifdef VENDOR_EDIT
-/*Ming.Liu@PSW.MM.AudioDriver.SmartPA, 2016/10/17, Add for sharing software image*/
-//static char fw_name_project[30] = {0};
-#endif /* VENDOR_EDIT */
-
 static nxpTfaContainer_t *container;
 
 static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
@@ -2520,23 +2258,7 @@ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
     pr_debug("%.8s\n", container->type);
     pr_debug("%d ndev\n", container->ndev);
     pr_debug("%d nprof\n", container->nprof);
-    #ifdef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-    if(ftm_mode == BOOT_MODE_FACTORY)
-    {
-        ret = tfa_load_cnt(container, container_size);
-        if(ret)
-        {
-            strcpy(ftm_load_file, "load_file_fail");
-        }
-    }
-    else
-    {
-        tfa_load_cnt(container, container_size);
-    }
-    #else /* VENDOR_EDIT */
     tfa_load_cnt(container, container_size);
-    #endif /* VENDOR_EDIT */
 
     /* register codec with dsp */
     tfa98xx->handle = tfa98xx_register_dsp(tfa98xx);
@@ -2572,7 +2294,6 @@ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
                 dflt_prof_name);
     }
 
-
     tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_OK;
     pr_info("tfa98xx:Firmware init complete\n");
 
@@ -2582,7 +2303,6 @@ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
     /* Only controls for master device */
     if (tfa98xx->handle == 0)
         tfa98xx_create_controls(tfa98xx);
-
 
     tfa98xx_inputdev_check_register(tfa98xx);
 
@@ -2594,12 +2314,7 @@ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
     mutex_lock(&tfa98xx->dsp_lock);
 
     ret = tfa98xx_tfa_start(tfa98xx, tfa98xx_profile, tfa98xx_vsteps);
-    #ifndef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Modify for code error*/
-    if (ret == Tfa98xx_Error_Ok)
-    #else /* VENDOR_EDIT */
     if (ret == tfa_error_ok)
-    #endif /* VENDOR_EDIT */
         tfa98xx->dsp_init = TFA98XX_DSP_INIT_DONE;
     mutex_unlock(&tfa98xx->dsp_lock);
     tfa98xx_interrupt_enable(tfa98xx, true);
@@ -2607,32 +2322,21 @@ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
 
 static int tfa98xx_load_container(struct tfa98xx *tfa98xx)
 {
-#ifdef VENDOR_EDIT
-/*Ming.Liu@PSW.MM.AudioDriver.SmartPA, 2016/10/17, Add for sharing software image*/
-    //unsigned int prj = get_project();
-#endif /* VENDOR_EDIT */
+    const struct firmware *cont;
+    int ret;
 
     tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_PENDING;
 
-#if 0 //def VENDOR_EDIT
-/*Ming.Liu@PSW.MM.AudioDriver.SmartPA, 2016/10/17, Add for sharing software image*/
-    if (prj == 0) {
-        sprintf(fw_name_project, "tfa98xx.cnt");
-    } else {
-        sprintf(fw_name_project, "tfa98xx_%d.cnt", prj);
+    ret = request_firmware(&cont, fw_name, tfa98xx->dev);
+    if (ret) {
+        tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_FAIL;
+        dev_err(tfa98xx->dev, "failed to load %s: %d\n", fw_name, ret);
+        return 0;
     }
 
-    pr_warning("%s, %d, fw_name_project = %s\n", __func__, __LINE__, fw_name_project);
-    return request_firmware_nowait(THIS_MODULE, FW_ACTION_HOTPLUG,
-                                   fw_name_project, tfa98xx->dev, GFP_KERNEL,
-                                   tfa98xx, tfa98xx_container_loaded);
-#endif /* VENDOR_EDIT */
-
-    return request_firmware_nowait(THIS_MODULE, FW_ACTION_HOTPLUG,
-                                   fw_name, tfa98xx->dev, GFP_KERNEL,
-                                   tfa98xx, tfa98xx_container_loaded);
+    tfa98xx_container_loaded(cont, tfa98xx);
+    return 0;
 }
-
 
 static void tfa98xx_tapdet(struct tfa98xx *tfa98xx)
 {
@@ -2688,7 +2392,8 @@ static void tfa98xx_tapdet_work(struct work_struct *work)
     tfa98xx = container_of(work, struct tfa98xx, tapdet_work.work);
 
     /* Check for SPKS bit*/
-    val = snd_soc_read(tfa98xx->codec, TFA98XX_STATUSREG);
+    val = snd_soc_component_read32(tfa98xx->component,
+            TFA98XX_STATUSREG);
 
     if (val & TFA98XX_STATUSREG_SPKS)
         tfa98xx_tapdet(tfa98xx);
@@ -2696,75 +2401,15 @@ static void tfa98xx_tapdet_work(struct work_struct *work)
     queue_delayed_work(tfa98xx->tfa98xx_wq, &tfa98xx->tapdet_work, HZ/10);
 }
 
-#ifndef VENDOR_EDIT
-/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Delete for remove monitor*/
-static void tfa98xx_monitor(struct work_struct *work)
-{
-    struct tfa98xx *tfa98xx;
-    u16 val;
-
-    tfa98xx = container_of(work, struct tfa98xx, monitor_work.work);
-
-    /* Check for tap-detection - bypass monitor if it is active */
-    if (!tfa98xx->input) {
-        /*
-         * check IC status bits: cold start, amp switching, speaker error
-         * and DSP watch dog bit to re init
-         */
-        val = snd_soc_read(tfa98xx->codec, TFA98XX_STATUSREG);
-        pr_debug("SYS_STATUS0: 0x%04x\n", val);
-        if ((TFA98XX_STATUSREG_ACS & val) ||
-            (TFA98XX_STATUSREG_WDS & val) ||
-            (TFA98XX_STATUSREG_SPKS & val) ||
-           !(TFA98XX_STATUSREG_SWS & val)) {
-            tfa98xx->dsp_init = TFA98XX_DSP_INIT_RECOVER;
-
-            if (TFA98XX_STATUSREG_ACS & val)
-                pr_err("ERROR: ACS\n");
-            if (TFA98XX_STATUSREG_WDS & val)
-                pr_err("ERROR: WDS\n");
-            if (TFA98XX_STATUSREG_SPKS & val)
-                pr_err("ERROR: SPKS\n");
-            if (!(TFA98XX_STATUSREG_SWS & val))
-                pr_err("ERROR: AMP_SWS\n");
-
-            if ((val & TFA98XX_STATUSREG_UP_MASK) == TFA98XX_STATUSREG_UP_MASK)
-                queue_delayed_work(tfa98xx->tfa98xx_wq, &tfa98xx->init_work, 0);
-        }
-
-        /* Check secondary errors */
-        if (    !(val & TFA98XX_STATUSREG_CLKS) ||
-            !(val & TFA98XX_STATUSREG_UVDS) ||
-            !(val & TFA98XX_STATUSREG_OVDS) ||
-            !(val & TFA98XX_STATUSREG_OTDS) ||
-            !(val & TFA98XX_STATUSREG_PLLS) ||
-            !(val & TFA98XX_STATUSREG_VDDS))
-            pr_err("Misc errors detected: STATUS_FLAG0 = 0x%x\n", val);
-
-        val = snd_soc_read(tfa98xx->codec, TFA98XX_STATUS_FLAGS1);
-        if ((val & TFA98XX_STATUS_FLAGS1_TDMERR) |
-            (val & (0x6 << TFA98XX_STATUS_FLAGS1_TDMSTAT_POS)) |
-            (val & TFA98XX_STATUS_FLAGS1_TDMLUTER))
-            pr_err("TDM related errors: STATUS_FLAG1 = 0x%x\n", val);
-    }
-
-    /* reschedule */
-    queue_delayed_work(tfa98xx->tfa98xx_wq, &tfa98xx->monitor_work, 5*HZ);
-
-}
-#endif /* VENDOR_EDIT */
-
 static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
 {
     int ret;
     bool failed = false;
     bool reschedule = false;
-	#ifdef VENDOR_EDIT
 	/*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24,
 	 *Add for avoid pop when start.
 	 */
     u16 val;
-	#endif /* VENDOR_EDIT */
 
     if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK) {
         pr_info("Skipping tfa_start (no FW: %d)\n", tfa98xx->dsp_fw_state);
@@ -2777,27 +2422,20 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
     }
 
     mutex_lock(&tfa98xx->dsp_lock);
-	#ifdef VENDOR_EDIT
 	/*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24,
 	 *Add for avoid pop when start.
 	 */
-	val = snd_soc_read(tfa98xx->codec, TFA98XX_AUDIO_CTR);
+	val = snd_soc_component_read32(tfa98xx->component, TFA98XX_AUDIO_CTR);
 	val |= TFA98XX_AUDIO_CTR_VOL_MSK;
 	pr_debug("val : %x", val);
-	snd_soc_write(tfa98xx->codec, TFA98XX_AUDIO_CTR, (val));
-	#endif /* VENDOR_EDIT */
+	snd_soc_component_write(tfa98xx->component, TFA98XX_AUDIO_CTR, val);
 
     tfa98xx->dsp_init = TFA98XX_DSP_INIT_PENDING;
 
     if (tfa98xx->init_count < TF98XX_MAX_DSP_START_TRY_COUNT) {
         /* directly try to start DSP */
         ret = tfa98xx_tfa_start(tfa98xx, tfa98xx_profile, tfa98xx_vsteps);
-        #ifndef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Modify for code error*/
-        if (ret != Tfa98xx_Error_Ok) {
-        #else /* VENDOR_EDIT */
         if (ret != tfa_error_ok) {
-        #endif /* VENDOR_EDIT */
             /* It may fail as we may not have a valid clock at that
              * time, so re-schedule and re-try later.
              */
@@ -2818,12 +2456,6 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
              * periodically, and re-init IC to recover if
              * needed.
              */
-		#ifndef VENDOR_EDIT
-		/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Delete for remove monitor*/
-            queue_delayed_work(tfa98xx->tfa98xx_wq,
-                        &tfa98xx->monitor_work,
-                        1*HZ);
-		#endif /* VENDOR_EDIT */
         }
     } else {
         /* exceeded max number ot start tentatives, cancel start */
@@ -2844,34 +2476,13 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
         /* cancel other pending init works */
         cancel_delayed_work(&tfa98xx->init_work);
         tfa98xx->init_count = 0;
-        #ifdef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-        //add for open path fail
-        if(ftm_mode == BOOT_MODE_FACTORY)
-        {
-            strcpy(ftm_path, "open_path_fail");
-
-        }
-        #endif /* VENDOR_EDIT */
     }
-    #ifdef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-    /*add for a flag that tfa98xx is started finish*/
-    if((!tfa98xx->init_count) && (ftm_mode == BOOT_MODE_FACTORY))
-    {
-        pr_info("tfa98xx_dsp_init finish\n");
-        strcpy(ftm_tfa98xx_flag, "ok");
-    }
-    #endif /* VENDOR_EDIT */
 
-	#ifdef VENDOR_EDIT
 	/*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24, Add for avoid pop when start*/
     queue_delayed_work(tfa98xx->tfa98xx_wq, &tfa98xx->vol_work, msecs_to_jiffies(10));
-    #endif /* VENDOR_EDIT */
     mutex_unlock(&tfa98xx->dsp_lock);
     return;
 }
-
 
 static void tfa98xx_dsp_init_work(struct work_struct *work)
 {
@@ -2958,8 +2569,8 @@ static void tfa98xx_interrupt(struct work_struct *work)
 static int tfa98xx_startup(struct snd_pcm_substream *substream,
                         struct snd_soc_dai *dai)
 {
-    struct snd_soc_codec *codec = dai->codec;
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+    struct snd_soc_component *component = dai->component;
+    struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     unsigned int sr;
     int len, prof, nprof = tfaContMaxProfile(0), idx = 0;
 
@@ -2970,7 +2581,8 @@ static int tfa98xx_startup(struct snd_pcm_substream *substream,
         return 0;
     }
 
-    basename = devm_kzalloc(tfa98xx->codec->dev, MAX_CONTROL_NAME, GFP_KERNEL);
+    basename = devm_kzalloc(tfa98xx->component->dev,
+            MAX_CONTROL_NAME, GFP_KERNEL);
     if (!basename)
         return -ENOMEM;
 
@@ -2988,30 +2600,23 @@ static int tfa98xx_startup(struct snd_pcm_substream *substream,
              */
             sr = tfa98xx_get_profile_sr(tfa98xx->handle, prof);
             if (!sr)
-                dev_info(codec->dev, "Unable to identify supported sample rate\n");
+                dev_info(component->dev,
+                    "Unable to identify supported sample rate\n");
             tfa98xx->rate_constraint_list[idx++] = sr;
             tfa98xx->rate_constraint.count += 1;
         }
     }
 
-#ifndef VENDOR_EDIT
-/*Jianfeng.Qiu@PSW.MM.AudioDriver.SmartPA, 2016/07/11,
- *Modify for support rate without check profile.
- */
-    return snd_pcm_hw_constraint_list(substream->runtime, 0,
-                   SNDRV_PCM_HW_PARAM_RATE,
-                   &tfa98xx->rate_constraint);
-#else /* VENDOR_EDIT */
     return snd_pcm_hw_constraint_list(substream->runtime, 0,
                    SNDRV_PCM_HW_PARAM_RATE,
                    &constraints_12_24);
-#endif /* VENDOR_EDIT */
 }
 
 static int tfa98xx_set_dai_sysclk(struct snd_soc_dai *codec_dai,
                   int clk_id, unsigned int freq, int dir)
 {
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec_dai->codec);
+    struct tfa98xx *tfa98xx =
+        snd_soc_component_get_drvdata(codec_dai->component);
 
     tfa98xx->sysclk = freq;
     return 0;
@@ -3019,8 +2624,8 @@ static int tfa98xx_set_dai_sysclk(struct snd_soc_dai *codec_dai,
 
 static int tfa98xx_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
 {
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(dai->codec);
-    struct snd_soc_codec *codec = dai->codec;
+    struct snd_soc_component *component = dai->component;
+    struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
 
     pr_debug("fmt=0x%x\n", fmt);
 
@@ -3028,14 +2633,14 @@ static int tfa98xx_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
     switch (fmt & SND_SOC_DAIFMT_FORMAT_MASK) {
     case SND_SOC_DAIFMT_I2S:
         if ((fmt & SND_SOC_DAIFMT_MASTER_MASK) != SND_SOC_DAIFMT_CBS_CFS) {
-            dev_err(codec->dev, "Invalid Codec master mode\n");
+            dev_err(component->dev, "Invalid Codec master mode\n");
             return -EINVAL;
         }
         break;
     case SND_SOC_DAIFMT_PDM:
         break;
     default:
-        dev_err(codec->dev, "Unsupported DAI format %d\n",
+        dev_err(component->dev, "Unsupported DAI format %d\n",
                     fmt & SND_SOC_DAIFMT_FORMAT_MASK);
         return -EINVAL;
     }
@@ -3060,8 +2665,8 @@ static int tfa98xx_hw_params(struct snd_pcm_substream *substream,
                  struct snd_pcm_hw_params *params,
                  struct snd_soc_dai *dai)
 {
-    struct snd_soc_codec *codec = dai->codec;
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+    struct tfa98xx *tfa98xx =
+        snd_soc_component_get_drvdata(dai->component);
     unsigned int rate;
     int prof_idx;
 
@@ -3094,8 +2699,8 @@ static int tfa98xx_hw_params(struct snd_pcm_substream *substream,
 
 static int tfa98xx_mute(struct snd_soc_dai *dai, int mute, int stream)
 {
-    struct snd_soc_codec *codec = dai->codec;
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+    struct tfa98xx *tfa98xx =
+        snd_soc_component_get_drvdata(dai->component);
 
     dev_err(&tfa98xx->i2c->dev, "state: %d\n", mute);
 
@@ -3108,12 +2713,10 @@ static int tfa98xx_mute(struct snd_soc_dai *dai, int mute, int stream)
     }
 
     if (mute) {
-		#ifdef VENDOR_EDIT
         /*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24,
 		 *Add for avoid pop when start.
 		 */
         cancel_delayed_work_sync(&tfa98xx->vol_work);
-        #endif /* VENDOR_EDIT */
         /* stop DSP only when both playback and capture streams
          * are deactivated
          */
@@ -3124,10 +2727,6 @@ static int tfa98xx_mute(struct snd_soc_dai *dai, int mute, int stream)
         if (tfa98xx->pstream != 0 || tfa98xx->cstream != 0)
             return 0;
 
-		#ifndef VENDOR_EDIT
-		/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/18, Delete for remove monitor*/
-        cancel_delayed_work_sync(&tfa98xx->monitor_work);
-		#endif /* VENDOR_EDIT */
         cancel_delayed_work_sync(&tfa98xx->init_work);
         if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK)
             return 0;
@@ -3142,64 +2741,13 @@ static int tfa98xx_mute(struct snd_soc_dai *dai, int mute, int stream)
             tfa98xx->cstream = 1;
 
         /* Start DSP */
-#ifndef VENDOR_EDIT
-/*Jianfeng.Qiu@PSW.MM.AudioDriver.SmartPA.1234963, 2018/02/07,
- *Modify for part of picture sound mute.
- */
-        if (tfa98xx->dsp_init != TFA98XX_DSP_INIT_PENDING)
-            queue_delayed_work(tfa98xx->tfa98xx_wq,
-                            &tfa98xx->init_work,
-                            0);
-#else /* VENDOR_EDIT */
 		if (tfa98xx->dsp_init != TFA98XX_DSP_INIT_PENDING) {
 			tfa98xx_dsp_init(tfa98xx);
 		}
-#endif /* VENDOR_EDIT */
     }
 
     return 0;
 }
-
-#ifndef VENDOR_EDIT
-/*Jianfeng.Qiu@PSW.MM.AudioDriver.SmartPA.1234963, 2018/02/07,
- *Delete for part of picture sound mute.
- */
-static int tfa98xx_trigger(struct snd_pcm_substream *substream, int cmd,
-			   struct snd_soc_dai *dai)
-{
-	struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(dai->codec);
-	int ret = 0;
-
-	pr_info("cmd: %d\n", cmd);
-
-	switch (cmd) {
-	case SNDRV_PCM_TRIGGER_START:
-		/*
-		 * To initialize dsp all the I2S clocks must be up and running.
-		 * so that the DSP's internal PLL can sync up and memory becomes
-		 * accessible. Trigger callback is called when pcm write starts,
-		 * so this should be the place where DSP is initialized
-		 */
-		if (tfa98xx->dsp_init != TFA98XX_DSP_INIT_PENDING)
-		{
-			queue_delayed_work(tfa98xx->tfa98xx_wq,
-					&tfa98xx->init_work,
-					0);
-		}
-		break;
-	case SNDRV_PCM_TRIGGER_RESUME:
-	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
-	case SNDRV_PCM_TRIGGER_STOP:
-	case SNDRV_PCM_TRIGGER_SUSPEND:
-	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
-		break;
-	default:
-		ret = -EINVAL;
-	}
-
-	return ret;
-}
-#endif /* VENDOR_EDIT */
 
 static const struct snd_soc_dai_ops tfa98xx_dai_ops = {
     .startup = tfa98xx_startup,
@@ -3207,12 +2755,6 @@ static const struct snd_soc_dai_ops tfa98xx_dai_ops = {
     .set_sysclk = tfa98xx_set_dai_sysclk,
     .hw_params = tfa98xx_hw_params,
     .mute_stream = tfa98xx_mute,
-#ifndef VENDOR_EDIT
-/*Jianfeng.Qiu@PSW.MM.AudioDriver.SmartPA.1234963, 2018/02/07,
- *Delete for part of picture sound mute.
- */
-    .trigger	= tfa98xx_trigger,
-#endif /* VENDOR_EDIT */
 };
 
 static struct snd_soc_dai_driver tfa98xx_dai[] = {
@@ -3237,19 +2779,14 @@ static struct snd_soc_dai_driver tfa98xx_dai[] = {
         .ops = &tfa98xx_dai_ops,
         .symmetric_rates = 1,
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0)
-#ifndef VENDOR_EDIT
-/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/07/20, Delete for no sound on phone*/
-        .symmetric_channels = 1,
-#endif /* VENDOR_EDIT */
         .symmetric_samplebits = 1,
 #endif
     },
 };
 
-static int tfa98xx_probe(struct snd_soc_codec *codec)
+static int tfa98xx_probe(struct snd_soc_component *component)
 {
-    /* struct i2c_client *i2c = to_i2c_client(codec->dev); */
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+    struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     int ret;
 
     tfa98xx->rate_constraint.list = &tfa98xx->rate_constraint_list[0];
@@ -3262,86 +2799,59 @@ static int tfa98xx_probe(struct snd_soc_codec *codec)
         return -ENOMEM;
 
     INIT_DELAYED_WORK(&tfa98xx->init_work, tfa98xx_dsp_init_work);
-	#ifndef VENDOR_EDIT
-	/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/18,Delete for remove monitor*/
-    INIT_DELAYED_WORK(&tfa98xx->monitor_work, tfa98xx_monitor);
-	#endif /* VENDOR_EDIT */
     INIT_DELAYED_WORK(&tfa98xx->interrupt_work, tfa98xx_interrupt);
     INIT_DELAYED_WORK(&tfa98xx->tapdet_work, tfa98xx_tapdet_work);
-	#ifdef VENDOR_EDIT
 	/*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24,
 	 *Add for avoid pop when start.
 	 */
 	INIT_DELAYED_WORK(&tfa98xx->vol_work, vol_gradual_change);
-	#endif /* VENDOR_EDIT */
 
-    tfa98xx->codec = codec;
+    tfa98xx->component = component;
 
     ret = tfa98xx_load_container(tfa98xx);
     pr_info("Container loading requested: %d\n", ret);
 
- #if LINUX_VERSION_CODE < KERNEL_VERSION(3,16,0)
-    codec->control_data = tfa98xx->regmap;
-    ret = snd_soc_codec_set_cache_io(codec, 8, 16, SND_SOC_REGMAP);
-    if (ret != 0) {
-        dev_err(codec->dev, "Failed to set cache I/O: %d\n", ret);
-        return ret;
-    }
-#endif
     tfa98xx_add_widgets(tfa98xx);
-    #ifdef VENDOR_EDIT
-    /*John.Xu@PSW.MM.AudioDriver.FTM, 2017/01/03, Add for get spk revsion*/
-    snd_soc_add_codec_controls(tfa98xx->codec,
-            ftm_spk_rev_controls, ARRAY_SIZE(ftm_spk_rev_controls));
-    #endif /* VENDOR_EDIT */
 
-    dev_info(codec->dev, "tfa98xx codec registered (%s)",
+    dev_info(component->dev, "tfa98xx codec registered (%s)",
                             tfa98xx->fw.name);
 
     return ret;
 }
 
-static int tfa98xx_remove(struct snd_soc_codec *codec)
+static void tfa98xx_remove(struct snd_soc_component *component)
 {
-    struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+    struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(component);
     pr_debug("\n");
 
-    tfa98xx_inputdev_unregister(tfa98xx);
+    if (tfa98xx->input)
+        tfa98xx_inputdev_unregister(tfa98xx);
 
     cancel_delayed_work_sync(&tfa98xx->interrupt_work);
-	#ifndef VENDOR_EDIT
-	/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/18,Delete for remove monitor*/
-    cancel_delayed_work_sync(&tfa98xx->monitor_work);
-	#endif /* VENDOR_EDIT */
     cancel_delayed_work_sync(&tfa98xx->init_work);
     cancel_delayed_work_sync(&tfa98xx->tapdet_work);
-	#ifdef VENDOR_EDIT
 	/*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24, Add for avoid pop when start*/
 	cancel_delayed_work_sync(&tfa98xx->vol_work);
-	#endif /* VENDOR_EDIT */
 
-    if (tfa98xx->tfa98xx_wq)
+    if (tfa98xx->tfa98xx_wq) {
         destroy_workqueue(tfa98xx->tfa98xx_wq);
+        tfa98xx->tfa98xx_wq = NULL;
+    }
 
-    return 0;
+    tfa98xx_unregister_dsp(tfa98xx);
+    tfa98xx->component = NULL;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,16,0)
-struct regmap *tfa98xx_get_regmap(struct device *dev)
-{
-    struct tfa98xx *tfa98xx = dev_get_drvdata(dev);
-
-    return tfa98xx->regmap;
-}
-#endif
-static struct snd_soc_codec_driver soc_codec_dev_tfa98xx = {
-    .probe =    tfa98xx_probe,
-    .remove =    tfa98xx_remove,
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,16,0)
-    .get_regmap = tfa98xx_get_regmap,
-#endif
+static const struct snd_soc_component_driver soc_component_dev_tfa98xx = {
+	.idle_bias_on = 1,
+	.use_pmdown_time = 1,
+	.endianness = 1,
+	.non_legacy_dai_naming = 1,
+	.probe = tfa98xx_probe,
+	.remove = tfa98xx_remove,
+	.controls = ftm_spk_rev_controls,
+	.num_controls = ARRAY_SIZE(ftm_spk_rev_controls),
 };
-
 
 static bool tfa98xx_writeable_register(struct device *dev, unsigned int reg)
 {
@@ -3371,7 +2881,6 @@ static const struct regmap_config tfa98xx_regmap = {
     .volatile_reg = tfa98xx_volatile_register,
     .cache_type = REGCACHE_NONE,
 };
-
 
 static void tfa98xx_irq_9888(struct tfa98xx *tfa98xx)
 {
@@ -3417,7 +2926,8 @@ static void __tfa98xx_irq(struct tfa98xx *tfa98xx)
     uint16_t val;
     uint16_t ie = handles_local[tfa98xx->handle].interrupt_status[0];
 
-    val = snd_soc_read(tfa98xx->codec, TFA98XX_STATUSREG);
+    val = snd_soc_component_read32(tfa98xx->component,
+            TFA98XX_STATUSREG);
 
     dev_info(&tfa98xx->i2c->dev, "interrupt: 0x%04x (enabled: 0x%04x)\n", val, ie);
 #ifdef DEBUG
@@ -3426,7 +2936,8 @@ static void __tfa98xx_irq(struct tfa98xx *tfa98xx)
         /* interrupt triggered while all interrupt sources supposedly
          * disabled
          */
-        ireg = snd_soc_read(tfa98xx->codec, TFA98XX_INTERRUPT_REG);
+        ireg = snd_soc_component_read32(tfa98xx->component,
+                TFA98XX_INTERRUPT_REG);
         dev_dbg(&tfa98xx->i2c->dev, "ICR: 0x%04x\n", ireg);
     }
 #endif
@@ -3462,10 +2973,14 @@ static int tfa98xx_ext_reset(struct tfa98xx *tfa98xx)
 static int tfa98xx_parse_dt(struct device *dev, struct tfa98xx *tfa98xx,
         struct device_node *np) {
     tfa98xx->reset_gpio = of_get_named_gpio(np, "nxp,rst-ctrl-gpio", 0);
+    if (tfa98xx->reset_gpio == -EPROBE_DEFER)
+        return -EPROBE_DEFER;
     if (tfa98xx->reset_gpio < 0)
         dev_err(dev, "No reset GPIO provided, will not HW reset device\n");
 
     tfa98xx->irq_gpio =  of_get_named_gpio(np, "irq-gpio", 0);
+    if (tfa98xx->irq_gpio == -EPROBE_DEFER)
+        return -EPROBE_DEFER;
     if (tfa98xx->irq_gpio < 0)
         dev_dbg(dev, "No IRQ GPIO provided.\n");
 
@@ -3520,7 +3035,11 @@ retry:
     }
 
     kfree(data);
-    return ret;
+    if (ret < 0)
+        return ret;
+    if (ret != count + 1)
+        return -EIO;
+    return count;
 }
 
 static ssize_t tfa98xx_rw_read(struct file *filp, struct kobject *kobj,
@@ -3556,8 +3075,9 @@ retry:
         }
         return ret;
     }
-    /* ret contains the number of i2c messages send */
-    return 1 + ((ret > 1) ? count : 0);
+    if (ret != ARRAY_SIZE(msgs))
+        return -EIO;
+    return count;
 }
 
 static struct bin_attribute dev_attr_rw = {
@@ -3579,6 +3099,14 @@ static struct bin_attribute dev_attr_reg = {
     .read = NULL,
     .write = tfa98xx_reg_write,
 };
+
+static void tfa98xx_disable_regulator(void *data)
+{
+    struct regulator *regulator = data;
+
+    regulator_disable(regulator);
+    regulator_set_load(regulator, 0);
+}
 
 static int tfa98xx_i2c_probe(struct i2c_client *i2c,
                  const struct i2c_device_id *id)
@@ -3606,6 +3134,7 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c,
     tfa98xx->i2c = i2c;
     tfa98xx->dsp_init = TFA98XX_DSP_INIT_STOPPED;
     tfa98xx->rate = 48000; /* init to the default sample rate (48kHz) */
+    tfa98xx->handle = -1;
 
     tfa98xx->regmap = devm_regmap_init_i2c(i2c, &tfa98xx_regmap);
     if (IS_ERR(tfa98xx->regmap)) {
@@ -3619,13 +3148,11 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c,
     mutex_init(&tfa98xx->dsp_lock);
     init_waitqueue_head(&tfa98xx->wq);
 
-    #ifdef VENDOR_EDIT
     /* Zhiyong.Zheng@PSW.MM.AudioDriver.SmartPA, 2016/06/14, Add for resource*/
-    tfa98xx->tfa98xx_vdd = regulator_get(&i2c->dev, "tfa9890_vdd");
+    tfa98xx->tfa98xx_vdd = devm_regulator_get(&i2c->dev, "tfa9890_vdd");
     if (IS_ERR(tfa98xx->tfa98xx_vdd))
     {
         printk("regulator tfa9890_vdd get failed\n ");
-        devm_kfree(&i2c->dev, tfa98xx);
         return PTR_ERR(tfa98xx->tfa98xx_vdd);
     }
     else
@@ -3654,10 +3181,12 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c,
     if (ret)
     {
         printk("regulator_enable tfa98xx->tfa98xx_vdd failed\n");
-        devm_kfree(&i2c->dev, tfa98xx);
         return ret;
     }
-    #endif /* VENDOR_EDIT */
+    ret = devm_add_action_or_reset(&i2c->dev,
+            tfa98xx_disable_regulator, tfa98xx->tfa98xx_vdd);
+    if (ret)
+        return ret;
 
     if (np)
     {
@@ -3747,8 +3276,8 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c,
                 dai,
                 ARRAY_SIZE(tfa98xx_dai));
 
-    ret = snd_soc_register_codec(&i2c->dev,
-                &soc_codec_dev_tfa98xx, dai,
+    ret = devm_snd_soc_register_component(&i2c->dev,
+                &soc_component_dev_tfa98xx, dai,
                 ARRAY_SIZE(tfa98xx_dai));
 
     if (ret < 0) {
@@ -3779,15 +3308,6 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c,
 #ifdef CONFIG_DEBUG_FS
     tfa98xx_debug_init(tfa98xx, i2c);
 #endif
-#ifdef VENDOR_EDIT
-/*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-    // create debug file
-    tfa98xx_debugfs = debugfs_create_file(TFA98XX_DEBUG_FS_NAME,
-                      S_IFREG | S_IRUGO | S_IWUSR, NULL, (void *) TFA98XX_DEBUG_FS_NAME, &tfa98xx_debug_ops);
-
-    ftm_mode = get_boot_mode();
-    pr_err("ftm_mode=%d\n", ftm_mode);
-#endif /* VENDOR_EDIT */
     /* Register the sysfs files for climax backdoor access */
     ret = device_create_bin_file(&i2c->dev, &dev_attr_rw);
     if (ret)
@@ -3812,32 +3332,19 @@ static int tfa98xx_i2c_remove(struct i2c_client *i2c)
 
     pr_debug("\n");
 
-    cancel_delayed_work_sync(&tfa98xx->interrupt_work);
-	#ifndef VENDOR_EDIT
-	/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/18, Delete for remove monitor*/
-    cancel_delayed_work_sync(&tfa98xx->monitor_work);
-	#endif /* VENDOR_EDIT */
-    cancel_delayed_work_sync(&tfa98xx->init_work);
-    cancel_delayed_work_sync(&tfa98xx->tapdet_work);
-	#ifdef VENDOR_EDIT
+    if (tfa98xx->component) {
+        cancel_delayed_work_sync(&tfa98xx->interrupt_work);
+        cancel_delayed_work_sync(&tfa98xx->init_work);
+        cancel_delayed_work_sync(&tfa98xx->tapdet_work);
 	/*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24, Add for avoid pop when start*/
-	cancel_delayed_work_sync(&tfa98xx->vol_work);
-	#endif /* VENDOR_EDIT */
+	    cancel_delayed_work_sync(&tfa98xx->vol_work);
+    }
 
     device_remove_bin_file(&i2c->dev, &dev_attr_reg);
     device_remove_bin_file(&i2c->dev, &dev_attr_rw);
 #ifdef CONFIG_DEBUG_FS
     tfa98xx_debug_remove(tfa98xx);
 #endif
-
-    tfa98xx_unregister_dsp(tfa98xx);
-
-    snd_soc_unregister_codec(&i2c->dev);
-
-    if (gpio_is_valid(tfa98xx->irq_gpio))
-        devm_gpio_free(&i2c->dev, tfa98xx->irq_gpio);
-    if (gpio_is_valid(tfa98xx->reset_gpio))
-        devm_gpio_free(&i2c->dev, tfa98xx->reset_gpio);
 
     return 0;
 }
@@ -3874,26 +3381,16 @@ module_param(trace_level, int, S_IRUGO);
 MODULE_PARM_DESC(trace_level, "TFA98xx debug trace level (0=off, bits:1=verbose,2=regdmesg,3=regftrace).");
 static int __init tfa98xx_i2c_init(void)
 {
-	int ret = 0;
+	pr_info("TFA98XX driver version %s\n", TFA98XX_VERSION);
 
-	/* Yongzhi.Zhang@PSW.MM.AudioDriver.SmartPA, 2018/07/06,
-	 * modify for TFA9894 for 18005 & 18323 */
-	if ((!(is_project(OPPO_18316))) && (!(is_project(OPPO_18005))) && (!(is_project(OPPO_18323)))) {
+	/* Enable debug traces */
+	tfa_verbose(trace_level);
+	tfa98xx_kmsg_regs = trace_level & 2;
+	tfa98xx_ftrace_regs = trace_level & 4;
 
-		pr_info("TFA98XX driver version %s\n", TFA98XX_VERSION);
-
-		/* Enable debug traces */
-		tfa_verbose(trace_level);
-		tfa98xx_kmsg_regs = trace_level & 2;
-		tfa98xx_ftrace_regs = trace_level & 4;
-
-		ret = i2c_add_driver(&tfa98xx_i2c_driver);
-	}
-
-	return ret;
+	return i2c_add_driver(&tfa98xx_i2c_driver);
 }
 module_init(tfa98xx_i2c_init);
-
 
 static void __exit tfa98xx_i2c_exit(void)
 {
@@ -3905,6 +3402,3 @@ module_exit(tfa98xx_i2c_exit);
 
 MODULE_DESCRIPTION("ASoC TFA98XX driver");
 MODULE_LICENSE("GPL");
-
-
-

@@ -70,7 +70,6 @@ tfa_probe(unsigned char slave_address, int *pDevice);
 enum Tfa98xx_Error
 tfa_preFirstTime_probe(unsigned char slave_address, int *pDevice);
 
-
 /**
  * Start/Restart the SpeakerBoost on all devices/channels.
  *

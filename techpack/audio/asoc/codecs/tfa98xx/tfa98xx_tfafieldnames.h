@@ -40,7 +40,6 @@ typedef struct TfaIrqName {
 /* missing 'common' defs break the build but unused in TFA2 context */
 #define TFA2_BF_CFSM    -1
 
-
 /* MTP access uses registers
  *  defs are derived from corresponding bitfield names as used in the BF macros
  */
@@ -50,7 +49,6 @@ typedef struct TfaIrqName {
 
 /* interrupt enable register uses HW name in TFA2 */
 #define TFA2_BF_INTENVDDS TFA2_BF_IEVDDS
-
 
 /* interrupt bit field names of TFA2 and TFA1 do not match */
 #define TFA1_BF_IEACS TFA1_BF_INTENACS
@@ -87,4 +85,3 @@ typedef struct TfaIrqName {
 #define TFA1_BF_IESPKS -1
 #define TFA1_BF_ISTSPKS -1
 #define TFA1_BF_IPOSPKS -1
-

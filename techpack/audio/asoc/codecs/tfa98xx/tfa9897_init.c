@@ -14,7 +14,6 @@
  *limitations under the License.
  */
 
-
 #include "tfa_dsp_fw.h"
 #include "tfa_service.h"
 #include "tfa_internal.h"
@@ -102,12 +101,9 @@ enum Tfa98xx_Error tfa9897_dsp_write_cvfracdelay_table(Tfa98xx_handle_t handle)
         return error;
 }
 
-static enum Tfa98xx_Error tfa9897_tfa_dsp_write_tables(Tfa98xx_handle_t dev_idx, int sample_rate)
+static enum Tfa98xx_Error tfa9897_tfa_dsp_write_tables(Tfa98xx_handle_t dev_idx, int sample_rate __maybe_unused)
 {
     enum Tfa98xx_Error error;
-
-    /* Not used for max1! */
-    sample_rate=sample_rate;
 
     error = tfa9897_dsp_write_vsfwdelay_table(dev_idx);
     if (error == Tfa98xx_Error_Ok) {

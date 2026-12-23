@@ -44,7 +44,6 @@ static enum Tfa98xx_Error tfa9890_specific(Tfa98xx_handle_t handle)
 
     return error;
 }
-
 /*
  * Tfa9890_DspSystemStable will compensate for the wrong behavior of CLKS
  * to determine if the DSP subsystem is ready for patch and config loading.
@@ -175,4 +174,3 @@ void tfa9890_ops(struct tfa_device_ops *ops) {
     ops->tfa_dsp_reset = tfa9890_dsp_reset;
     ops->tfa_dsp_system_stable = tfa9890_dsp_system_stable;
 }
-

@@ -14,7 +14,6 @@
  *limitations under the License.
  */
 
-
 #include "tfa_dsp_fw.h"
 #include "tfa_service.h"
 #include "tfa_internal.h"
@@ -40,7 +39,6 @@ static enum Tfa98xx_Error tfa9891_specific(Tfa98xx_handle_t handle)
 
         return error;
 }
-
 
 /*
  * register device specifics functions

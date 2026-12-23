@@ -15,7 +15,6 @@
 #ifndef __TFA_DSP_H__
 #define __TFA_DSP_H__
 
-
 /*
  * Type containing all the possible errors that can occur
  */
@@ -35,12 +34,10 @@ enum Tfa98xx_AgcGainInsert {
     Tfa98xx_AgcGainInsert_PostDrc,
 };
 
-
 /* bit8 set means tCoefA expected */
 #define FEATURE1_TCOEF              0x100
 /* bit9 NOT set means DRC expected */
 #define FEATURE1_DRC                0x200
-
 
 int tfa98xx_dsp_start(struct tfa98xx *tfa98xx, int profile, int vstep);
 int tfa98xx_dsp_stop(struct tfa98xx *tfa98xx);
@@ -76,10 +73,8 @@ int tfa98xx_select_mode(struct tfa98xx *tfa98xx, enum Tfa98xx_Mode mode);
 int tfa98xx_write_dsp_mem(struct tfa98xx *tfa98xx, struct nxpTfaDspMem *cfmem);
 int tfa98xx_write_filter(struct tfa98xx *tfa98xx, struct nxpTfaBiquadSettings *bq);
 int tfa98xx_powerdown(struct tfa98xx *tfa98xx, int powerdown);
-#ifdef VENDOR_EDIT
 //John.Xu@PhoneSw.AudioDriver, 2016/02/01, Add for delay first time open speaker
 void set_first_start(int val);
 int is_first_start(void);
-#endif /* VENDOR_EDIT */
 
 #endif

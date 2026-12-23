@@ -82,7 +82,6 @@ enum tfa_fw_event { /* not all available on each device */
 #define FW_PARAM_GET_STATE            FW_PAR_ID_GLOBAL_GET_INFO
 #define FW_PARAM_GET_FEATURE_BITS     FW_PAR_ID_GET_FEATURE_BITS
 
-
 /* RPC Status results */
 #define STATUS_OK                  0
 #define STATUS_INVALID_MODULE_ID   2
@@ -114,6 +113,5 @@ enum tfa_fw_event { /* not all available on each device */
 #define TFA2_FW_ReZ_SCALE                 65536
 #define TFA1_FW_ReZ_SCALE                 16384
 #define TFA_FW_ReZ_SCALE                  TFA_FAM_FW(handle,ReZ_SCALE)
-
 
 #endif /* TFA98XX_INTERNALS_H */

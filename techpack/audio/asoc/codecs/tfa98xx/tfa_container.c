@@ -56,12 +56,7 @@ enum tfa_error tfa_load_cnt(void *cnt, int length) {
         return tfa_error_container;
 
     if ( (HDR(cntbuf->id[0],cntbuf->id[1])) != paramsHdr ) {
-        #ifndef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08,Modify for code error*/
-        pr_err("wrong header type: 0x%02x 0x%02x\n", cntbuf->id[0],g_cont->id[1]);
-        #else /* VENDOR_EDIT */
         pr_err("wrong header type: 0x%02x\n", cntbuf->id[0]);
-        #endif /* VENDOR_EDIT */
         return tfa_error_container;
     }
 
@@ -517,7 +512,6 @@ enum Tfa98xx_Error tfaContWriteDrcFile(int dev_idx, int size, uint8_t data[])
     return err;
 }
 
-
 /*
  * write a parameter file to the device
  * The VstepIndex and VstepMsgIndex are only used to write a specific msg from the vstep file.
@@ -653,12 +647,6 @@ int tfa_cnt_get_devid(nxpTfaContainer_t *cnt, int dev_idx) {
     patchdsc = tfa_cnt_get_dsc(cnt, dscPatch, dev_idx);
     patchdsc += 2; /* first the filename dsc and filesize, so skip them */
     patchfile = (nxpTfaPatch_t *)patchdsc;
-
-    #ifndef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Remove for code warning*/
-    if (patchfile==NULL)
-        return 0;
-    #endif /* VENDOR_EDIT */
 
     patchheader = patchfile->data;
 
@@ -1262,7 +1250,6 @@ enum Tfa98xx_Error get_sample_rate_info(int dev_idx, nxpTfaProfileList_t *prof, 
     int fs_default_profile=8;    /* default is 48kHz */
     int fs_next_profile=8;        /* default is 48kHz */
 
-
     /* ---------- default settings previous profile ---------- */
     for(i=0;i<previous_prof->length;i++) {
         /* Search for the default section */
@@ -1345,12 +1332,7 @@ enum Tfa98xx_Error tfaContWriteProfile(int dev_idx, int prof_idx, int vstep_idx)
     nxpTfaCmd_t *cmd;
     int size = 0, ready, fs_previous_profile = 8; /* default fs is 48kHz*/
 
-    #ifndef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Modify for code error*/
-    if ( !prof )
-    #else /* VENDOR_EDIT */
     if ( !prof || !previous_prof)
-    #endif /* VENDOR_EDIT */
         return Tfa98xx_Error_Bad_Parameter;
 
     if ( tfa98xx_cnt_verbose ) {
@@ -1625,7 +1607,6 @@ enum Tfa98xx_Error tfaContWriteFilesVstep(int dev_idx, int prof_idx, int vstep_i
     return err;
 }
 
-
 char *tfaContGetString(nxpTfaDescPtr_t * dsc)
 {
     if ( dsc->type != dscString)
@@ -1844,7 +1825,6 @@ nxpTfaLiveDataList_t *tfaContGet1stLiveDataList(nxpTfaContainer_t * cont)
     ldata = (nxpTfaLiveDataList_t *) b;
     return ldata;
 }
-
 
 enum Tfa98xx_Error tfaContOpen(int dev_idx)
 {

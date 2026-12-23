@@ -25,17 +25,6 @@
 /* TODO: remove genregs usage? */
 #include "tfa98xx_genregs_N1C.h"
 
-#ifdef VENDOR_EDIT
-/*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-extern int ftm_mode;
-extern char ftm_SpeakerCalibration[17];
-extern char ftm_spk_resistance[24];
-#ifndef BOOT_MODE_FACTORY
-#define BOOT_MODE_FACTORY 3
-#endif
-#endif /* VENDOR_EDIT */
-#define CONFIG_DEBUG_FS 1
-
 /* handle macro for bitfield */
 #define TFA_MK_BF(reg, pos, len) ((reg<<8)|(pos<<4)|(len-1))
 
@@ -117,18 +106,10 @@ int tfa_get_calibration_info(Tfa98xx_handle_t handle, int channel) {
  */
 static void tfa_set_query_info (int dev_idx) {
 
-    #ifndef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Modify for code error*/
-    if (dev_idx > MAX_HANDLES) {
-        _ASSERT(dev_idx > MAX_HANDLES);
-        return;
-    }
-    #else /* VENDOR_EDIT */
     if (dev_idx >= MAX_HANDLES) {
         _ASSERT(dev_idx >= MAX_HANDLES);
         return;
     }
-    #endif /* VENDOR_EDIT */
 
     /* invalidate  device struct cached values */
     handles_local[dev_idx].hw_feature_bits = -1;
@@ -291,7 +272,6 @@ tfa_soft_probe(int dev_idx, int revid)
     return error;
 }
 
-
 /*
  * This is the right first time to probe and read the IC version, thus to determine if it's TFA9890 or TFA9891,
  * and then select correct the container file to load
@@ -356,7 +336,6 @@ tfa_preFirstTime_probe(unsigned char slave_address, Tfa98xx_handle_t *pHandle)
 
     return error;
 }
-
 
 /*
  * TODO The slave/cnt check in tfa98xx_register_dsp() should be done here in tfa_probe()
@@ -754,17 +733,9 @@ void tfa98xx_apply_deferred_calibration(Tfa98xx_handle_t handle)
             controls->mtpex.rd_valid = true;
             err = tfa98xx_get_mtp(handle, &value);
             if (err == Tfa98xx_Error_Ok)
-            #ifndef VENDOR_EDIT
-            /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Modify
-              for code error*/
-                controls->otc.rd_value =
-                    (value & TFA98XX_KEY2_PROTECTED_MTP0_MTPEX_MSK)
-                    >> TFA98XX_KEY2_PROTECTED_MTP0_MTPEX_POS;
-             #else /* VENDOR_EDIT */
                 controls->mtpex.rd_value =
                     (value & TFA98XX_KEY2_PROTECTED_MTP0_MTPEX_MSK)
                     >> TFA98XX_KEY2_PROTECTED_MTP0_MTPEX_POS;
-             #endif /* VENDOR_EDIT */
             else
                 controls->mtpex.rd_value = controls->mtpex.wr_value;
         }
@@ -806,7 +777,6 @@ int tfa98xx_cf_enabled(Tfa98xx_handle_t dev_idx)
     return TFA_GET_BF(dev_idx, CFE);
 }
 
-
 /*
  * bring the device into a state similar to reset
  */
@@ -840,7 +810,6 @@ enum Tfa98xx_Error tfa98xx_init(Tfa98xx_handle_t handle)
     }
     /* Put DSP in reset */
     tfa98xx_dsp_reset(handle, 1); /* in pair of tfaRunStartDSP() */
-
 
     /* some other registers must be set for optimal amplifier behaviour
      * This is implemented in a file specific for the type number
@@ -986,7 +955,6 @@ void tfa98xx_key2(Tfa98xx_handle_t handle, int lock) {
     tfa98xx_write_register16(handle,
                 (tfa98xx_dev_family(handle) == 1) ? 0x40 :0x0F, 0);
 
-
 }
 
 enum Tfa98xx_Error tfa98xx_set_mtp(Tfa98xx_handle_t handle, uint16_t value,
@@ -1105,7 +1073,6 @@ enum Tfa98xx_Error tfa98xx_set_volume_level(Tfa98xx_handle_t handle, unsigned sh
     return error;
 
 }*/
-
 
 static enum Tfa98xx_Error
 tfa98xx_set_mute_tfa2(Tfa98xx_handle_t handle, enum Tfa98xx_Mute mute)
@@ -1232,8 +1199,6 @@ tfa98xx_process_patch_file(Tfa98xx_handle_t handle, int length,
     return  error;
 }
 
-
-
 /* the patch contains a header with the following
  * IC revision register: 1 byte, 0xFF means don't care
  * XMEM address to check: 2 bytes, big endian, 0xFFFF means don't care
@@ -1293,7 +1258,6 @@ tfa98xx_check_ic_rom_version(Tfa98xx_handle_t handle, const unsigned char patchh
 
     return error;
 }
-
 
 #define PATCH_HEADER_LENGTH 6
 enum Tfa98xx_Error
@@ -1401,7 +1365,6 @@ void tfa98xx_convert_data2bytes(int num_data, const int data[],
  *   depending on framework to be up and running
  *   need base i2c of memaccess (tfa1=0x70/tfa2=0x90)
  */
-
 
 /* write dsp messages in function tfa_dsp_msg() */
 /*  note the 'old' write_parameter() was more efficient because all i2c was in one burst transaction */
@@ -1533,11 +1496,6 @@ const char* tfa98xx_get_i2c_status_id_string(int status)
 {
         const char* p_id_str;
 
-        #ifndef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08,Remove for code error*/
-        char latest_errorstr[64];
-        #endif /* VENDOR_EDIT */
-
         switch (status)
         {
                 case Tfa98xx_DSP_Not_Running:
@@ -1568,14 +1526,7 @@ const char* tfa98xx_get_i2c_status_id_string(int status)
                         p_id_str = "I2C buffer has overflowed: host has sent too many parameters, memory integrity is not guaranteed";
                         break;
                 default:
-                        #ifndef VENDOR_EDIT
-                        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08,
-                          Modify for code error*/
-                        sprintf(latest_errorstr, "Unspecified error (%d)", (int)status);
-                        p_id_str = latest_errorstr;
-                        #else /* VENDOR_EDIT */
                         p_id_str = "Unspecified error";
-                        #endif /* VENDOR_EDIT */
 
                         break;
         }
@@ -2441,7 +2392,6 @@ uint16_t tfa_get_bf_value(const uint16_t bf, const uint16_t reg_value)
     return value;
 }
 
-
 int tfa_write_reg(Tfa98xx_handle_t dev_idx, const uint16_t bf, const uint16_t reg_value)
 {
     enum Tfa98xx_Error err;
@@ -2692,12 +2642,10 @@ enum Tfa98xx_Error tfaRunSpeakerStartup(Tfa98xx_handle_t handle, int force, int 
 /*
  * Run calibration
  */
-enum Tfa98xx_Error tfaRunSpeakerCalibration(Tfa98xx_handle_t handle, int profile)
+enum Tfa98xx_Error tfaRunSpeakerCalibration(Tfa98xx_handle_t handle, int profile __maybe_unused)
 {
     enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
     int calibrateDone, spkr_count = 0;
-    /* Avoid warning in user-space */
-    profile=profile;
 
 #ifdef __KERNEL__ /* Necessary otherwise we are thrown out of operating mode in kernel (because of internal clock) */
     if((strstr(tfaContProfileName(handle, profile), ".cal") == NULL) && (tfa98xx_dev_family(handle) == 2))
@@ -2737,18 +2685,6 @@ enum Tfa98xx_Error tfaRunSpeakerCalibration(Tfa98xx_handle_t handle, int profile
 
         if (spkr_count == 1) {
             pr_info("%s: %d mOhms \n", __func__, handles_local[handle].mohm[0]);
-            #ifdef VENDOR_EDIT
-            /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-            if(ftm_mode == BOOT_MODE_FACTORY)
-            {
-                if((handles_local[handle].mohm[0] < 6000) || (handles_local[handle].mohm[0] > 10500))//6ohm - 10.5ohm
-                {
-                    pr_info("speaker_component_fail\n");
-                    strcpy(ftm_spk_resistance, "speaker_resistance_fail");
-                    err = Tfa98xx_Error_Fail;
-                }
-            }
-            #endif /* VENDOR_EDIT */
         } else {
             pr_err(" Prim:%d mOhms, Sec:%d mOhms\n",
                         handles_local[handle].mohm[0],
@@ -2794,8 +2730,6 @@ enum Tfa98xx_Error tfaRunColdboot(Tfa98xx_handle_t handle, int state)
 
     return err;
 }
-
-
 
 /*
  * load the patch if any
@@ -2843,20 +2777,16 @@ enum Tfa98xx_Error tfaRunStartDSP(Tfa98xx_handle_t handle)
 enum Tfa98xx_Error tfaRunStartup(Tfa98xx_handle_t handle, int profile)
 {
     enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
-	#ifdef VENDOR_EDIT
 	/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/22, Add for current*/
 	int status1 = 0;
-	#endif /* VENDOR_EDIT */
     nxpTfaDeviceList_t *dev = tfaContDevice(handle);
     int tries, status, i, noinit=0;
 
-    #ifdef VENDOR_EDIT
     /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08, Add for code error*/
     if (dev == NULL) {
         pr_err("Devlist index error\n");
         return Tfa98xx_Error_Other;
     }
-    #endif /* VENDOR_EDIT */
     /* process the device list to see if the user implemented the noinit */
     for(i=0;i<dev->length;i++) {
         if (dev->list[i].type == dscNoInit) {
@@ -2883,7 +2813,6 @@ enum Tfa98xx_Error tfaRunStartup(Tfa98xx_handle_t handle, int profile)
     err = tfaContWriteRegsProf(handle, profile);
     PRINT_ASSERT(err);
 
-	#ifdef VENDOR_EDIT
 	/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/22, Add for current*/
 	/* NXP: Added putting DSP to reset mode to start TFA in proper sequence */
 	/*Reset Coolflux */
@@ -2896,7 +2825,6 @@ enum Tfa98xx_Error tfaRunStartup(Tfa98xx_handle_t handle, int profile)
 		default:
 			break;
 	 }
-	 #endif /* VENDOR_EDIT */
 
     if(tfa98xx_dev_family(handle) == 2) {
         /* Factory trimming for the Boost converter */
@@ -2933,12 +2861,10 @@ enum Tfa98xx_Error tfaRunStartup(Tfa98xx_handle_t handle, int profile)
         return Tfa98xx_Error_StateTimedOut;
     }  else
         if (tfa98xx_runtime_verbose) pr_debug(" OK (tries=%d)\n", tries);
-	#ifdef VENDOR_EDIT
 	/*Ping.Zhang@PSW.MM.AudioDriver.SmartPA, 2016/08/22, Add for current*/
 	status = TFA_GET_BF(handle, CLKS);
 	status1 = TFA_GET_BF(handle, PLLS);
 	pr_info("CLKS:%d,PLLS:%d\n",status,status1);
-	#endif /* VENDOR_EDIT */
     if (tfa98xx_runtime_verbose && tfa98xx_dev_family(handle) == 2)
         err = show_current_state(handle);
 
@@ -2994,7 +2920,6 @@ enum Tfa98xx_Error tfaRunMute(Tfa98xx_handle_t handle)
                 tries++;
             }  while (tries < AMPOFFWAIT_TRIES);
 
-
             if ( tfa98xx_runtime_verbose )
                 pr_info("-------------------- muted --------------------\n");
 
@@ -3021,7 +2946,6 @@ enum Tfa98xx_Error tfaRunUnmute(Tfa98xx_handle_t handle)
 
     return err;
 }
-
 
 /*
  * wait for calibrateDone
@@ -3075,13 +2999,6 @@ enum Tfa98xx_Error tfaRunWaitCalibration(Tfa98xx_handle_t handle, int *calibrate
     }
 
     if(*calibrateDone != 1) {
-    #ifdef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-    if(ftm_mode == BOOT_MODE_FACTORY)
-    {
-        strcpy(ftm_SpeakerCalibration, "calibration_fail");
-    }
-    #endif /* VENDOR_EDIT */
         pr_err("Calibration failed! \n");
         err = Tfa98xx_Error_Bad_Parameter;
     } else if (tries==TFA98XX_API_WAITRESULT_NTRIES) {
@@ -3108,19 +3025,9 @@ enum tfa_error tfa_start(int next_profile, int *vstep)
     enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
     int dev, devcount = tfa98xx_cnt_max_device();
     int cal_profile = -1, istap_prof = 0, active_profile = -1;
-    #ifdef VENDOR_EDIT
-    /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-    int Calibration_count = 0;
-    #endif /* VENDOR_EDIT */
-
     if ( devcount < 1 ) {
         pr_err("No or wrong container file loaded\n");
-        #ifndef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08,Modify for code error*/
-        return tfa_error_bad_param;
-        #else /* VENDOR_EDIT */
         return Tfa98xx_Error_Bad_Parameter;
-        #endif /* VENDOR_EDIT */
     }
 
     for( dev=0; dev < devcount; dev++) {
@@ -3165,29 +3072,8 @@ enum tfa_error tfa_start(int next_profile, int *vstep)
         /* Check if we need coldstart or ACS is set */
         err = tfaRunSpeakerBoost(dev, 0, next_profile);
         pr_info("tfa_start %d mOhms \n", handles_local[dev].mohm[0]);
-        #ifdef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.FTM, 2017/02/15, Add for ringing*/
-        if(ftm_mode == BOOT_MODE_FACTORY)
-        {
-            while(( err != Tfa98xx_Error_Ok) && Calibration_count < 1)
-            {
-                err = tfaRunSpeakerBoost(dev, 1, next_profile);
-                Calibration_count++;
-            }
-            if ( err != Tfa98xx_Error_Ok)
-            {
-                goto error_exit;
-            }
-        }
-        else
-        {
-            if ( err != Tfa98xx_Error_Ok)
-                goto error_exit;
-        }
-        #else /* VENDOR_EDIT */
         if ( err != Tfa98xx_Error_Ok)
             goto error_exit;
-        #endif /* VENDOR_EDIT */
 
         active_profile = tfa_get_swprof(dev);
 
@@ -3227,7 +3113,6 @@ enum tfa_error tfa_start(int next_profile, int *vstep)
         err = tfa_set_filters(dev, next_profile);
         if (err!=Tfa98xx_Error_Ok)
             goto error_exit;
-
 
 #ifdef __KERNEL__
         /* To write something in state 6 we need to be sure that SBSL is also set in IOMEM!
@@ -3270,12 +3155,7 @@ enum tfa_error tfa_stop(void)
 
     if ( devcount == 0 ) {
         pr_err("No or wrong container file loaded\n");
-        #ifndef VENDOR_EDIT
-        /*xiang.fei@PSW.MM.AudioDriver.SmartPA, 2017/09/08,Modify for code error*/
-        return tfa_error_bad_param;
-        #else /* VENDOR_EDIT */
         return Tfa98xx_Error_Bad_Parameter;
-        #endif /* VENDOR_EDIT */
     }
 
     for( dev=0; dev < devcount; dev++) {

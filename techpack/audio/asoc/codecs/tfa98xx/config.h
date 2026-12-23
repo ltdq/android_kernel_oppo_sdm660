@@ -71,16 +71,14 @@ struct tfa98xx {
     struct regmap *regmap;
     struct i2c_client *i2c;
     struct regulator *vdd;
-    struct snd_soc_codec *codec;
+    struct snd_soc_component *component;
     struct workqueue_struct *tfa98xx_wq;
     struct delayed_work init_work;
     struct delayed_work monitor_work;
     struct delayed_work interrupt_work;
     struct delayed_work tapdet_work;
-	#ifdef VENDOR_EDIT
     /*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24, Add for avoiding pop when start*/
     struct delayed_work vol_work;
-	#endif /* VENDOR_EDIT */
     struct mutex dsp_lock;
     int dsp_init;
     int dsp_fw_state;
@@ -130,4 +128,3 @@ struct tfa98xx {
 #endif
 
 #endif /* __CONFIG_LINUX_KERNEL_INC__ */
-

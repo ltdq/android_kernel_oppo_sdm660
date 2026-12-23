@@ -1320,6 +1320,11 @@ config SND_SOC_OPPO_AK4376
 	default y
 	select REGMAP_I2C
 
+config SND_SOC_OPPO_TFA98XX
+	bool "OPPO NXP TFA98xx speaker amplifier"
+	default y
+	select REGMAP_I2C
+
 endif
 
 endmenu

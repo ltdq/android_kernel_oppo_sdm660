@@ -24,7 +24,6 @@
 #define REV_TFA9895    0x12
 #define REV_TFA9897    0x97
 
-
 struct tfaprofile;
 struct nxpTfaDevice;
 struct nxpTfaProfile;
@@ -49,17 +48,11 @@ struct tfa98xx_firmware {
 struct tfa98xx {
     struct regmap *regmap;
     struct i2c_client *i2c;
-    struct snd_soc_codec *codec;
+    struct snd_soc_component *component;
     struct workqueue_struct *tfa98xx_wq;
     struct work_struct init_work;
-    #ifndef VENDOR_EDIT
-    /*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24, Remove for no need too much log*/
-    struct delayed_work delay_work;
-    #endif /* VENDOR_EDIT */
-    #ifdef VENDOR_EDIT
     /*John.Xu@PSW.MM.AudioDriver.SmartPA, 2015/12/24, Add for avoiding pop when start*/
     struct delayed_work vol_work;
-    #endif /* VENDOR_EDIT */
     struct mutex dsp_init_lock;
     int dsp_init;
     int sysclk;
