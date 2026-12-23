@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&int_codec {
+	asoc-codec = <&stub_codec>, <&msm_digital_codec>,
+		<&pmic_analog_codec>, <&ext_disp_audio_codec>,
+		<&ak4376>, <&tfa98xx>;
+	asoc-codec-names = "msm-stub-codec.1", "msm-dig-codec",
+		"analog-codec", "msm-ext-disp-audio-codec-rx",
+		"ak4376", "tfa98xx";
+	/delete-property/ qcom,us-euro-gpios;
+	oppo,speaker-pa = "nxp";
+};
+
+&us_euro_gpio {
+	status = "disabled";
+};
+
+&i2c_6 {
+	status = "okay";
+
+	ak4376: ak4376@10 {
+		compatible = "akm,ak4376";
+		reg = <0x10>;
+		ak4376,reset-gpio = <&tlmm 76 0x00>;
+		audio-vdd-enable-gpio = <&tlmm 60 0x00>;
+		status = "okay";
+	};
+
+	tfa98xx: tfa98xx@36 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x36>;
+		nxp,rst-ctrl-gpio = <&tlmm 80 0x00>;
+		tfa9890_vdd-supply = <&pm660_l13>;
+		status = "okay";
+	};
+};

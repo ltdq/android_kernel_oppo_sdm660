@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&int_codec {
+	asoc-codec = <&stub_codec>, <&msm_digital_codec>,
+		<&pmic_analog_codec>, <&ext_disp_audio_codec>,
+		<&ak4376>, <&max98927>;
+	asoc-codec-names = "msm-stub-codec.1", "msm-dig-codec",
+		"analog-codec", "msm-ext-disp-audio-codec-rx",
+		"ak4376", "max98927";
+	oppo,speaker-pa = "maxim";
+};
+
+&i2c_6 {
+	status = "okay";
+
+	ak4376: ak4376@10 {
+		compatible = "akm,ak4376";
+		reg = <0x10>;
+		ak4376,reset-gpio = <&tlmm 76 0x00>;
+		ak4376-tvdd-supply = <&pm660_l14>;
+		ak4376-avdd-supply = <&pm660_l14>;
+		ak4376-tvdd-L8-supply = <&pm660_l8>;
+		ak4376-avdd-L8-supply = <&pm660_l8>;
+		status = "okay";
+	};
+
+	max98927: max989xx@3a {
+		compatible = "maxim,max98927L";
+		reg = <0x3a>;
+		mono_stereo_mode = <0>;
+		interleave_mode = <0>;
+		maxim,98927-reset-gpio = <&tlmm 80 0x00>;
+		max989xx_vdd-supply = <&pm660_l13>;
+		status = "okay";
+	};
+};

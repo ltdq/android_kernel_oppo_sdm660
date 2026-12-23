@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&pmic_analog_codec {
+	qcom,cdc-micbias-cfilt-mv = <2700000>;
+};
+
+&int_codec {
+	qcom,model = "sdm660-snd-card-mtp";
+	oppo,headphone-pa = "akm";
+	qcom,wsa-disable;
+	/delete-property/ qcom,wsa-max-devs;
+	/delete-property/ qcom,wsa-devs;
+	/delete-property/ qcom,wsa-aux-dev-prefix;
+	qcom,audio-routing = "RX_BIAS", "INT_MCLK0",
+		"SPK_RX_BIAS", "INT_MCLK0",
+		"INT_LDO_H", "INT_MCLK0",
+		"RX_I2S_CLK", "INT_MCLK0",
+		"TX_I2S_CLK", "INT_MCLK0",
+		"MIC BIAS External", "Handset Mic",
+		"MIC BIAS External2", "Headset Mic",
+		"MIC BIAS External", "Secondary Mic",
+		"AMIC1", "MIC BIAS External",
+		"AMIC2", "MIC BIAS External2",
+		"AMIC3", "MIC BIAS External",
+		"DMIC1", "MIC BIAS External",
+		"MIC BIAS External", "Digital Mic1",
+		"DMIC2", "MIC BIAS External",
+		"MIC BIAS External", "Digital Mic2",
+		"DMIC3", "MIC BIAS External",
+		"MIC BIAS External", "Digital Mic3",
+		"DMIC4", "MIC BIAS External",
+		"MIC BIAS External", "Digital Mic4",
+		"PDM_IN_RX1", "PDM_OUT_RX1",
+		"PDM_IN_RX2", "PDM_OUT_RX2",
+		"PDM_IN_RX3", "PDM_OUT_RX3",
+		"ADC1_IN", "ADC1_OUT",
+		"ADC2_IN", "ADC2_OUT",
+		"ADC3_IN", "ADC3_OUT";
+	qcom,msm-mi2s-master = <0>, <1>, <0>, <0>, <0>;
+	qcom,msm-mi2s-ext-mclk = <1>, <0>, <0>, <0>, <0>;
+	qcom,msm-mbhc-gnd-swh = <0>;
+	qcom,msm-micbias1-ext-cap;
+};
+
+&tavil_snd {
+	qcom,msm-mbhc-moist-cfg = <0>, <0>, <3>;
+};
+
+&cdc_sdw_gpios {
+	status = "disabled";
+};
+
+&wsa_spkr_en1 {
+	status = "disabled";
+};
+
+&wsa_spkr_en2 {
+	status = "disabled";
+};
+
+&msm_sdw_codec {
+	status = "disabled";
+};
+
+&tlmm {
+	pri_mi2s_mclk {
+		pri_mi2s_mclk_sleep: pri_mi2s_mclk_sleep {
+			mux { pins = "gpio61"; function = "pri_mi2s"; };
+			config { pins = "gpio61"; drive-strength = <2>; bias-pull-down; output-low; };
+		};
+		pri_mi2s_mclk_active: pri_mi2s_mclk_active {
+			mux { pins = "gpio61"; function = "pri_mi2s"; };
+			config { pins = "gpio61"; drive-strength = <8>; bias-disable; output-high; };
+		};
+	};
+	pri_mi2s {
+		pri_mi2s_sleep: pri_mi2s_sleep {
+			mux { pins = "gpio12"; function = "pri_mi2s"; };
+			config { pins = "gpio12"; drive-strength = <2>; bias-pull-down; output-low; };
+		};
+		pri_mi2s_active: pri_mi2s_active {
+			mux { pins = "gpio12"; function = "pri_mi2s"; };
+			config { pins = "gpio12"; drive-strength = <8>; bias-disable; output-high; };
+		};
+	};
+	pri_mi2s_ws {
+		pri_mi2s_ws_sleep: pri_mi2s_ws_sleep {
+			mux { pins = "gpio13"; function = "pri_mi2s_ws"; };
+			config { pins = "gpio13"; drive-strength = <2>; bias-pull-down; output-low; };
+		};
+		pri_mi2s_ws_active: pri_mi2s_ws_active {
+			mux { pins = "gpio13"; function = "pri_mi2s_ws"; };
+			config { pins = "gpio13"; drive-strength = <8>; bias-disable; output-high; };
+		};
+	};
+	pri_mi2s_sd0 {
+		pri_mi2s_sd0_sleep: pri_mi2s_sd0_sleep {
+			mux { pins = "gpio14"; function = "pri_mi2s"; };
+			config { pins = "gpio14"; drive-strength = <2>; bias-pull-down; output-low; };
+		};
+		pri_mi2s_sd0_active: pri_mi2s_sd0_active {
+			mux { pins = "gpio14"; function = "pri_mi2s"; };
+			config { pins = "gpio14"; drive-strength = <8>; bias-disable; output-high; };
+		};
+	};
+	sec_mi2s {
+		sec_mi2s_sleep: sec_mi2s_sleep {
+			mux { pins = "gpio24", "gpio25"; function = "sec_mi2s"; };
+			config { pins = "gpio24", "gpio25"; drive-strength = <2>; bias-pull-down; output-low; };
+		};
+		sec_mi2s_active: sec_mi2s_active {
+			mux { pins = "gpio24", "gpio25"; function = "sec_mi2s"; };
+			config { pins = "gpio24", "gpio25"; drive-strength = <8>; output-high; };
+		};
+	};
+	sec_mi2s_sd0 {
+		sec_mi2s_sd0_sleep: sec_mi2s_sd0_sleep {
+			mux { pins = "gpio26"; function = "sec_mi2s"; };
+			config { pins = "gpio26"; drive-strength = <2>; bias-pull-down; input-enable; };
+		};
+		sec_mi2s_sd0_active: sec_mi2s_sd0_active {
+			mux { pins = "gpio26"; function = "sec_mi2s"; };
+			config { pins = "gpio26"; drive-strength = <8>; input-enable; };
+		};
+	};
+	sec_mi2s_sd1 {
+		sec_mi2s_sd1_sleep: sec_mi2s_sd1_sleep {
+			mux { pins = "gpio27"; function = "sec_mi2s"; };
+			config { pins = "gpio27"; drive-strength = <2>; bias-pull-down; output-low; };
+		};
+		sec_mi2s_sd1_active: sec_mi2s_sd1_active {
+			mux { pins = "gpio27"; function = "sec_mi2s"; };
+			config { pins = "gpio27"; drive-strength = <8>; output-high; };
+		};
+	};
+};
+
+&dai_mi2s0 {
+	qcom,msm-mi2s-rx-lines = <1>;
+	qcom,msm-mi2s-tx-lines = <0>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&pri_mi2s_active
+			&pri_mi2s_mclk_active
+			&pri_mi2s_ws_active
+			&pri_mi2s_sd0_active>;
+	pinctrl-1 = <&pri_mi2s_sleep
+			&pri_mi2s_mclk_sleep
+			&pri_mi2s_ws_sleep
+			&pri_mi2s_sd0_sleep>;
+};
+
+&dai_mi2s1 {
+	qcom,msm-mi2s-rx-lines = <1>;
+	qcom,msm-mi2s-tx-lines = <2>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&sec_mi2s_active
+			&sec_mi2s_sd0_active
+			&sec_mi2s_sd1_active>;
+	pinctrl-1 = <&sec_mi2s_sleep
+			&sec_mi2s_sd0_sleep
+			&sec_mi2s_sd1_sleep>;
+};
