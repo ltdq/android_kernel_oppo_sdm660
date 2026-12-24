@@ -13,9 +13,9 @@
 };
 
 &mdss_dsi0 {
+	/delete-property/ wqhd-vddio-supply;
 	qcom,platform-reset-gpio = <&tlmm 53 0>;
 	qcom,platform-te-gpio = <&tlmm 59 0>;
-	qcom,dsi-pref-prim-pan = <&dsi_rm67195_amoled_fhd_cmd>;
 	pinctrl-names = "mdss_default", "mdss_sleep";
 	pinctrl-0 = <&mdss_dsi_active &mdss_te_active
 			&mdss_exits_active &mdss_err_active>;
@@ -24,20 +24,14 @@
 	oledb-supply = <&pm660a_oledb>;
 	lab-supply = <&lab_regulator>;
 	ibb-supply = <&ibb_regulator>;
-
-	vddio-supply = <&pm660l_l6>;
-	oled-vdda-supply = <&pm660_l14>;
 };
 
 &mdss_dsi1 {
+	/delete-property/ wqhd-vddio-supply;
 	status = "disabled";
 	oledb-supply = <&pm660a_oledb>;
 	lab-supply = <&lab_regulator>;
 	ibb-supply = <&ibb_regulator>;
-};
-
-&dsi_rm67195_amoled_fhd_cmd {
-	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_amoled>;
 };
 
 &dsi_oppo16051samsung_s6e3fa3_1080p_cmd {
@@ -67,15 +61,6 @@
 
 		qcom,panel-supply-entry@0 {
 			reg = <0>;
-			qcom,supply-name = "wqhd-vddio";
-			qcom,supply-min-voltage = <1800000>;
-			qcom,supply-max-voltage = <1800000>;
-			qcom,supply-enable-load = <32000>;
-			qcom,supply-disable-load = <80>;
-		};
-
-		qcom,panel-supply-entry@1 {
-			reg = <1>;
 			qcom,supply-name = "vdda-3p3";
 			qcom,supply-min-voltage = <3000000>;
 			qcom,supply-max-voltage = <3000000>;

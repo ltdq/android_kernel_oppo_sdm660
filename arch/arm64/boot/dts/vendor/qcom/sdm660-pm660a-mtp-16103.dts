@@ -19,6 +19,7 @@
 };
 
 &mdss_dsi0 {
+	qcom,dsi-pref-prim-pan = <&dsi_oppo16103jdi_r63452_1080p_cmd>;
 	lcd-vsp-supply = <&lcd_vsp_16103>;
 	lcd-vsn-supply = <&lcd_vsn_16103>;
 };

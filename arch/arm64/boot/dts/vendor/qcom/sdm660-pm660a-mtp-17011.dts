@@ -17,6 +17,10 @@
 	qcom,board-id = <8 0 17011>;
 };
 
+&mdss_dsi0 {
+	qcom,dsi-pref-prim-pan = <&dsi_oppo17011samsung_sofeg01_s_1080p_cmd>;
+};
+
 &{/firmware/android} {
 	product.vendor.sku = "17011";
 };

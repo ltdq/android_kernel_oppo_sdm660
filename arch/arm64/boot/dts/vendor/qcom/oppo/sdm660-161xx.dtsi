@@ -4,8 +4,10 @@
 
 #include "sdm660-max98927.dtsi"
 
-&dsi_rm67195_amoled_fhd_cmd {
-	qcom,panel-supply-entries = <&dsi_panel_pwr_supply_labibb_amoled>;
+&mdss_dsi0 {
+	/delete-property/ vdda-3p3-supply;
+	vddio-supply = <&pm660l_l6>;
+	oled-vdda-supply = <&pm660_l14>;
 };
 
 &dsi_oppo16051samsung_s6e3fa3_1080p_cmd {

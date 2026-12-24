@@ -18,6 +18,10 @@
 	qcom,board-id = <8 0 16051>;
 };
 
+&mdss_dsi0 {
+	qcom,dsi-pref-prim-pan = <&dsi_oppo16051samsung_s6e3fa3_1080p_cmd>;
+};
+
 &{/firmware/android} {
 	product.vendor.sku = "16051";
 };

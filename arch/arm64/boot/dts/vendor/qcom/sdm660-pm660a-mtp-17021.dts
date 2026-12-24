@@ -16,6 +16,11 @@
 	qcom,pmic-id = <0x0001001b 0x0001011a 0 0>;
 };
 
+&mdss_dsi0 {
+	qcom,dsi-pref-prim-pan = <&dsi_oppo17021samsung_sofeg01_s_1080p_cmd>;
+	wqhd-vddio-supply = <&pm660_l14>;
+};
+
 &{/firmware/android} {
 	product.vendor.sku = "17021";
 };
@@ -52,10 +57,6 @@
 			qcom,supply-disable-load = <0>;
 		};
 	};
-};
-
-&dsi_rm67195_amoled_fhd_cmd {
-	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_17021>;
 };
 
 &dsi_oppo16051samsung_s6e3fa3_1080p_cmd {
