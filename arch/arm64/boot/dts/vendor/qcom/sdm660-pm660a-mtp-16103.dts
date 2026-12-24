@@ -14,6 +14,10 @@
 	qcom,board-id = <8 0 16103>;
 };
 
+&{/firmware/android} {
+	product.vendor.sku = "16103";
+};
+
 &mdss_dsi0 {
 	lcd-vsp-supply = <&lcd_vsp_16103>;
 	lcd-vsn-supply = <&lcd_vsn_16103>;

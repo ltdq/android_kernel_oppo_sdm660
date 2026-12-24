@@ -16,6 +16,10 @@
 	qcom,pmic-id = <0x0001001b 0x0001011a 0 0>;
 };
 
+&{/firmware/android} {
+	product.vendor.sku = "17021";
+};
+
 &int_codec {
 	/delete-property/ qcom,us-euro-gpios;
 };

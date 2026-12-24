@@ -18,6 +18,10 @@
 	qcom,board-id = <8 0 16051>;
 };
 
+&{/firmware/android} {
+	product.vendor.sku = "16051";
+};
+
 &dsi_oppo16051samsung_ams596w401_1080_2280_cmd {
 	qcom,panel-supply-entries = <&oppo_dsi_panel_pwr_supply_amoled>;
 	qcom,mdss-dsi-panel-timings-phy-v2 = [

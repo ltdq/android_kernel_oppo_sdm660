@@ -17,6 +17,10 @@
 	qcom,board-id = <8 0 17011>;
 };
 
+&{/firmware/android} {
+	product.vendor.sku = "17011";
+};
+
 &dsi_oppo17011samsung_sofeg01_s_1080p_cmd {
 	qcom,mdss-dsi-panel-timings-phy-v2 = [
 		24 1f 08 0b 07 03 04 a0
