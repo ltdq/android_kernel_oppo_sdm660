@@ -36,9 +36,15 @@ int mfill_atomic_install_pte(struct mm_struct *dst_mm, pmd_t *dst_pmd,
 	bool writable = dst_vma->vm_flags & VM_WRITE;
 	bool vm_shared = dst_vma->vm_flags & VM_SHARED;
 	bool page_in_cache = page_mapping(page);
+	struct mem_cgroup *memcg = NULL;
 	spinlock_t *ptl;
 	struct inode *inode;
 	pgoff_t offset, max_off;
+
+	/* Shmem pages are charged when they enter the page cache. */
+	if (!page_in_cache &&
+	    mem_cgroup_try_charge(page, dst_mm, GFP_KERNEL, &memcg, false))
+		return -ENOMEM;
 
 	_dst_pte = mk_pte(page, dst_vma->vm_page_prot);
 	if (page_in_cache && !vm_shared)
@@ -64,10 +70,13 @@ int mfill_atomic_install_pte(struct mm_struct *dst_mm, pmd_t *dst_pmd,
 	if (!pte_none(*dst_pte))
 		goto out_unlock;
 
-	if (page_in_cache)
+	if (page_in_cache) {
 		page_add_file_rmap(page, false);
-	else
+	} else {
 		page_add_new_anon_rmap(page, dst_vma, dst_addr, false);
+		/* Commit under the PTE lock before the page can reach the LRU. */
+		mem_cgroup_commit_charge(page, memcg, false, false);
+	}
 
 	/*
 	 * Must happen after rmap, as mm_counter() checks mapping (via
@@ -85,6 +94,8 @@ int mfill_atomic_install_pte(struct mm_struct *dst_mm, pmd_t *dst_pmd,
 	ret = 0;
 out_unlock:
 	pte_unmap_unlock(dst_pte, ptl);
+	if (ret && !page_in_cache)
+		mem_cgroup_cancel_charge(page, memcg, false);
 	return ret;
 }
 
@@ -95,7 +106,6 @@ static int mcopy_atomic_pte(struct mm_struct *dst_mm,
 			    unsigned long src_addr,
 			    struct page **pagep)
 {
-	struct mem_cgroup *memcg;
 	void *page_kaddr;
 	int ret;
 	struct page *page;
@@ -133,22 +143,12 @@ static int mcopy_atomic_pte(struct mm_struct *dst_mm,
 	 */
 	__SetPageUptodate(page);
 
-	ret = -ENOMEM;
-	if (mem_cgroup_try_charge(page, dst_mm, GFP_KERNEL, &memcg, false))
-		goto out_release;
-
 	ret = mfill_atomic_install_pte(dst_mm, dst_pmd, dst_vma, dst_addr,
 				       page, true);
-	if (ret) {
-		mem_cgroup_cancel_charge(page, memcg, false);
-		goto out_release;
-	}
-	mem_cgroup_commit_charge(page, memcg, false, false);
+	if (ret)
+		put_page(page);
 out:
 	return ret;
-out_release:
-	put_page(page);
-	goto out;
 }
 
 static int mfill_zeropage_pte(struct mm_struct *dst_mm,
