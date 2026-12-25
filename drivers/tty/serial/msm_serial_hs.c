@@ -2594,6 +2594,8 @@ static int msm_hs_startup(struct uart_port *uport)
 
 	tx->dma_base = dma_map_single(uport->dev, tx_buf->buf, UART_XMIT_SIZE,
 				      DMA_TO_DEVICE);
+	if (dma_mapping_error(uport->dev, tx->dma_base))
+		return -EIO;
 
 	/* turn on uart clk */
 	msm_hs_resource_vote(msm_uport);
@@ -2609,21 +2611,20 @@ static int msm_hs_startup(struct uart_port *uport)
 			goto unvote_exit;
 		}
 
-		msm_uport->wakeup.freed = false;
 		disable_irq(msm_uport->wakeup.irq);
 		msm_uport->wakeup.enabled = false;
 
 		ret = irq_set_irq_wake(msm_uport->wakeup.irq, 1);
 		if (unlikely(ret)) {
 			MSM_HS_ERR("%s():Err setting wakeup irq\n", __func__);
-			goto free_uart_irq;
+			goto free_wakeup_irq;
 		}
 	}
 
 	ret = msm_hs_config_uart_gpios(uport);
 	if (ret) {
 		MSM_HS_ERR("%s(): Uart GPIO request failed\n", __func__);
-		goto free_uart_irq;
+		goto clear_wakeup;
 	}
 
 	msm_hs_write(uport, UART_DM_DMEN, 0);
@@ -2708,6 +2709,8 @@ static int msm_hs_startup(struct uart_port *uport)
 		goto sps_disconnect_rx;
 	}
 
+	if (is_use_low_power_wakeup(msm_uport))
+		msm_uport->wakeup.freed = false;
 
 	spin_lock_irqsave(&uport->lock, flags);
 	atomic_set(&msm_uport->client_count, 0);
@@ -2727,10 +2730,16 @@ sps_disconnect_tx:
 	sps_disconnect(sps_pipe_handle_tx);
 unconfig_uart_gpios:
 	msm_hs_unconfig_uart_gpios(uport);
-free_uart_irq:
-	free_irq(uport->irq, msm_uport);
+clear_wakeup:
+	if (is_use_low_power_wakeup(msm_uport))
+		irq_set_irq_wake(msm_uport->wakeup.irq, 0);
+free_wakeup_irq:
+	if (is_use_low_power_wakeup(msm_uport))
+		free_irq(msm_uport->wakeup.irq, msm_uport);
 unvote_exit:
 	msm_hs_resource_unvote(msm_uport);
+	dma_unmap_single(uport->dev, tx->dma_base, UART_XMIT_SIZE,
+			 DMA_TO_DEVICE);
 	MSM_HS_ERR("%s(): Error return\n", __func__);
 	return ret;
 }
@@ -3450,6 +3459,8 @@ static int msm_hs_probe(struct platform_device *pdev)
 	}
 
 	msm_uport->wakeup.irq = pdata->wakeup_irq;
+	/* The first runtime resume precedes both IRQ requests in startup. */
+	msm_uport->wakeup.freed = true;
 	msm_uport->wakeup.ignore = 1;
 	msm_uport->wakeup.inject_rx = pdata->inject_rx_on_wakeup;
 	msm_uport->wakeup.rx_to_inject = pdata->rx_to_inject;
@@ -3459,7 +3470,6 @@ static int msm_hs_probe(struct platform_device *pdev)
 			pdata->bam_tx_ep_pipe_index;
 	msm_uport->bam_rx_ep_pipe_index =
 			pdata->bam_rx_ep_pipe_index;
-	msm_uport->wakeup.enabled = true;
 
 	uport->iotype = UPIO_MEM;
 	uport->fifosize = 64;
