@@ -661,7 +661,9 @@ ifdef CONFIG_LTO_CLANG
 # of objdump for processing symbol versions and exports
 LLVM_AR		:= llvm-ar
 LLVM_NM		:= llvm-nm
-export LLVM_AR LLVM_NM
+# Some translation units have no symbols with the selected config.
+LLVM_NMFLAGS	:= $(filter --quiet,$(shell $(LLVM_NM) --help))
+export LLVM_AR LLVM_NM LLVM_NMFLAGS
 endif
 
 # The arch Makefile can set ARCH_{CPP,A,C}FLAGS to override the default
